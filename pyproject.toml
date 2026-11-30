@@ -1,0 +1,36 @@
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+
+[project]
+name = "mha-framework"
+version = "0.1.0"
+description = "A modular and algorithm-independent framework for metaheuristic optimization experiments."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+
+dependencies = [
+    "mealpy==3.0.3",
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "openpyxl",
+]
+
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
