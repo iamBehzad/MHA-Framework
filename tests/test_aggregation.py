@@ -8,6 +8,7 @@ def make_metadata(
     algorithm_name="OriginalDE",
     parameters=None,
     minmax="min",
+    seeds=None,
 ):
     return {
         "algorithm": {
@@ -33,6 +34,9 @@ def make_metadata(
                 "lower": -10.0,
                 "upper": 10.0,
             },
+        },
+        "trials": {
+            "seeds": seeds or [1, 2, 3],
         },
     }
 
@@ -63,15 +67,37 @@ def make_experiment(
     experiment_id,
     trials,
     metadata=None,
+    audit=None,
+    load_errors=None,
 ):
+    if metadata is None:
+        metadata = make_metadata(
+            seeds=[
+                trial["identity"]["seed"]
+                for trial in trials
+            ]
+        )
+
+    if audit is None:
+        expected_count = len(
+            metadata["trials"]["seeds"]
+        )
+
+        audit = {
+            "is_complete": True,
+            "expected_trials": expected_count,
+            "valid_trials": len(trials),
+            "missing_valid_trial_seeds": [],
+            "errors": [],
+            "warnings": [],
+        }
+
     return {
         "experiment_id": experiment_id,
-        "metadata": metadata or make_metadata(),
+        "metadata": metadata,
         "trials": trials,
-        "audit": {
-            "is_complete": True,
-        },
-        "load_errors": [],
+        "audit": audit,
+        "load_errors": load_errors or [],
     }
 
 
@@ -177,7 +203,8 @@ def test_different_algorithm_parameters_create_separate_groups():
                 parameters={
                     "epoch": 10,
                     "pop_size": 5,
-                }
+                },
+                seeds=[1],
             ),
         ),
         make_experiment(
@@ -187,7 +214,8 @@ def test_different_algorithm_parameters_create_separate_groups():
                 parameters={
                     "epoch": 20,
                     "pop_size": 5,
-                }
+                },
+                seeds=[2],
             ),
         ),
     ])
@@ -208,7 +236,10 @@ def test_maximization_uses_direction_aware_best_and_worst():
                 make_trial(2, fitness=0.8),
                 make_trial(3, fitness=0.5),
             ],
-            make_metadata(minmax="max"),
+            make_metadata(
+                minmax="max",
+                seeds=[1, 2, 3],
+            ),
         )
     ])
 
@@ -274,3 +305,128 @@ def test_invalid_experiment_is_rejected_without_affecting_others():
         result["aggregation_errors"][0]["experiment_id"]
         == "exp_invalid"
     )
+
+
+def test_incomplete_experiment_contributes_available_trials_and_keeps_audit():
+    experiment = make_experiment(
+        "exp_incomplete",
+        [
+            make_trial(1, fitness=2.0),
+            make_trial(2, fitness=4.0),
+        ],
+        metadata=make_metadata(
+            seeds=[1, 2, 3],
+        ),
+        audit={
+            "is_complete": False,
+            "expected_trials": 3,
+            "valid_trials": 2,
+            "missing_valid_trial_seeds": [3],
+            "errors": ["Missing Trial file for seed 3."],
+            "warnings": [],
+        },
+        load_errors=[
+            "Trial loading failed for seed 3: file not found."
+        ],
+    )
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([experiment])
+    )
+
+    record = result["records"][0]
+    quality = record["experiment_quality"][0]
+
+    assert record["expected_trial_count"] == 3
+    assert record["loaded_trial_count"] == 2
+    assert record["observed_trial_count"] == 2
+    assert record["successful_trial_count"] == 2
+    assert record["mean_fitness"] == pytest.approx(3.0)
+
+    assert record["incomplete_experiment_count"] == 1
+    assert record["complete_experiment_count"] == 0
+
+    assert quality["audit_status"] == "incomplete"
+    assert quality["missing_valid_trial_seeds"] == [3]
+    assert len(quality["audit_errors"]) == 1
+    assert len(quality["load_errors"]) == 1
+
+    assert result["summary"]["expected_trials"] == 3
+    assert result["summary"]["loaded_trials"] == 2
+    assert result["summary"]["incomplete_experiments"] == 1
+
+
+def test_missing_audit_is_reported_as_unknown():
+    experiment = make_experiment(
+        "exp_unknown",
+        [make_trial(1, fitness=2.0)],
+        metadata=make_metadata(seeds=[1, 2]),
+        audit=None,
+    )
+
+    experiment["audit"] = None
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([experiment])
+    )
+
+    record = result["records"][0]
+    quality = record["experiment_quality"][0]
+
+    assert record["expected_trial_count"] == 2
+    assert record["loaded_trial_count"] == 1
+    assert record["unknown_audit_experiment_count"] == 1
+
+    assert quality["audit_status"] == "unknown"
+    assert quality["audit_is_complete"] is None
+
+    assert result["summary"]["unknown_audit_experiments"] == 1
+
+
+def test_load_errors_are_preserved_without_rejecting_experiment():
+    experiment = make_experiment(
+        "exp_with_load_error",
+        [make_trial(1, fitness=2.0)],
+        load_errors=[
+            "ExperimentResult loading failed: invalid file."
+        ],
+    )
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([experiment])
+    )
+
+    record = result["records"][0]
+
+    assert result["summary"]["accepted_experiments"] == 1
+
+    assert record["experiment_quality"][0]["load_errors"] == [
+        "ExperimentResult loading failed: invalid file."
+    ]
+
+
+def test_metadata_audit_expected_count_mismatch_is_reported():
+    experiment = make_experiment(
+        "exp_mismatch",
+        [make_trial(1, fitness=2.0)],
+        metadata=make_metadata(
+            seeds=[1, 2, 3],
+        ),
+        audit={
+            "is_complete": False,
+            "expected_trials": 4,
+            "valid_trials": 1,
+            "missing_valid_trial_seeds": [2, 3],
+            "errors": [],
+            "warnings": [],
+        },
+    )
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([experiment])
+    )
+
+    quality = result["records"][0]["experiment_quality"][0]
+
+    assert quality["expected_trial_count"] == 4
+    assert quality["metadata_audit_count_mismatch"] is True
