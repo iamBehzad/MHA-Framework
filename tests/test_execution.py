@@ -395,6 +395,85 @@ def test_unknown_algorithm_produces_failed_trial(registry):
     assert result.budget["actual_fe"] == 0
 
 
+
+def test_failed_objective_preserves_previous_best(trial_runner):
+    calls = {"count": 0}
+
+    def partially_failing_sphere(solution):
+        calls["count"] += 1
+
+        if calls["count"] == 4:
+            raise RuntimeError("Intentional failure after valid evaluations.")
+
+        # Return controlled values to verify best preservation.
+        return float(calls["count"] * 10)
+
+    result = trial_runner.run(
+        make_context(
+            objective_function=partially_failing_sphere,
+            max_fe=40,
+        )
+    )
+
+    assert result.execution["status"] == "failed"
+    assert result.error["type"] == "RuntimeError"
+    assert result.error["stage"] == "optimization"
+
+    # All objective calls, including the failed one, count as FE.
+    assert result.budget["actual_fe"] == 4
+
+    # Only successful evaluations produce convergence records.
+    assert len(result.convergence) == 3
+    assert [item["fe"] for item in result.convergence] == [1, 2, 3]
+
+    # The best result from the successful evaluations must survive.
+    assert result.optimization["best_fitness"] == 10.0
+    assert result.optimization["best_solution"] is not None
+
+    assert result.convergence[-1]["best_fitness"] == 10.0
+
+    assert ResultValidator().validate_trial(result)
+
+
+
+def test_trial_runner_handles_keyboard_interrupt(trial_runner):
+    calls = {"count": 0}
+
+    def interrupting_sphere(solution):
+        calls["count"] += 1
+
+        if calls["count"] == 4:
+            raise KeyboardInterrupt
+
+        return float(calls["count"] * 10)
+
+    result = trial_runner.run(
+        make_context(
+            objective_function=interrupting_sphere,
+            max_fe=40,
+        )
+    )
+
+    assert result.execution["status"] == "interrupted"
+    assert result.error["type"] == "KeyboardInterrupt"
+    assert result.error["stage"] == "optimization"
+
+    # The interrupted objective call must still count.
+    assert result.budget["actual_fe"] == 4
+
+    # Only the three completed evaluations appear in convergence.
+    assert len(result.convergence) == 3
+    assert [item["fe"] for item in result.convergence] == [1, 2, 3]
+
+    # The best result must be preserved.
+    assert result.optimization["best_fitness"] == 10.0
+    assert result.optimization["best_solution"] is not None
+
+    assert result.convergence[-1]["best_fitness"] == 10.0
+
+    assert ResultValidator().validate_trial(result)
+
+
 # ---------------------------------------------------------------------
 # TrialRunner: context validation
 # ---------------------------------------------------------------------
@@ -724,6 +803,41 @@ def test_sequential_orchestration_failure_fails_experiment(
     assert saved_result["execution_summary"]["finished_trials"] == 0
     assert saved_trials == []
 
+
+def set_stored_trial_status(
+    store,
+    campaign_id,
+    experiment_id,
+    seed,
+    status,
+):
+    """Change the status of an existing stored Trial."""
+
+    trial = store.load_trial(
+        campaign_id,
+        experiment_id,
+        seed,
+    )
+
+    trial["execution"]["status"] = status
+
+    trial_path = store._trial_path(
+        campaign_id,
+        experiment_id,
+        seed,
+    )
+
+    trial_path.write_text(
+        json.dumps(
+            trial,
+            ensure_ascii=False,
+            indent=4,
+        ),
+        encoding="utf-8",
+    )
+
+
+
 # ---------------------------------------------------------------------
 # Resume and Retry
 # ---------------------------------------------------------------------
@@ -861,6 +975,111 @@ def test_resume_rejects_trial_incompatible_with_metadata(
             resume=True,
         )        
         
+
+def test_experiment_runner_can_retry_interrupted_trials(
+    experiment_runner,
+    store,
+):
+    metadata = make_metadata(seeds=(42,))
+
+    # First, create a valid successful Trial.
+    experiment_runner.run(
+        metadata,
+        sphere_function,
+    )
+
+    # Simulate an interrupted Trial in persistent storage.
+    set_stored_trial_status(
+        store,
+        campaign_id="sphere_campaign",
+        experiment_id="sphere_de_experiment",
+        seed=42,
+        status="interrupted",
+    )
+
+    calls = {"count": 0}
+
+    def counted_sphere(solution):
+        calls["count"] += 1
+        return sphere_function(solution)
+
+    # Resume and retry the interrupted Trial.
+    result = experiment_runner.run(
+        metadata,
+        counted_sphere,
+        resume=True,
+        retry_failed=True,
+    )
+
+    saved_trial = store.load_trial(
+        "sphere_campaign",
+        "sphere_de_experiment",
+        42,
+    )
+
+    assert calls["count"] > 0
+
+    assert saved_trial["execution"]["status"] == "success"
+
+    assert result.status == "completed"
+    assert result.execution_summary["successful_trials"] == 1
+    assert result.execution_summary["interrupted_trials"] == 0
+    assert result.execution_summary["failed_trials"] == 0
+
+
+
+def test_experiment_runner_can_retry_cancelled_trials(
+    experiment_runner,
+    store,
+):
+    metadata = make_metadata(seeds=(42,))
+
+    # First, create a valid successful Trial.
+    experiment_runner.run(
+        metadata,
+        sphere_function,
+    )
+
+    # Simulate a cancelled Trial in persistent storage.
+    set_stored_trial_status(
+        store,
+        campaign_id="sphere_campaign",
+        experiment_id="sphere_de_experiment",
+        seed=42,
+        status="cancelled",
+    )
+
+    calls = {"count": 0}
+
+    def counted_sphere(solution):
+        calls["count"] += 1
+        return sphere_function(solution)
+
+    # Resume and retry the cancelled Trial.
+    result = experiment_runner.run(
+        metadata,
+        counted_sphere,
+        resume=True,
+        retry_failed=True,
+    )
+
+    saved_trial = store.load_trial(
+        "sphere_campaign",
+        "sphere_de_experiment",
+        42,
+    )
+
+    assert calls["count"] > 0
+
+    assert saved_trial["execution"]["status"] == "success"
+
+    assert result.status == "completed"
+    assert result.execution_summary["successful_trials"] == 1
+    assert result.execution_summary["cancelled_trials"] == 0
+    assert result.execution_summary["failed_trials"] == 0
+
+
+
 # ---------------------------------------------------------------------
 # Parallel ExperimentRunner
 # ---------------------------------------------------------------------
