@@ -978,7 +978,15 @@ def test_parallel_worker_infrastructure_failure_fails_experiment(
 
         instances = []
 
-        def __init__(self, max_workers):
+        def __init__(
+            self,
+            max_workers,
+            initializer=None,
+            initargs=(),
+        ):
+            self.max_workers = max_workers
+            self.initializer = initializer
+            self.initargs = initargs
             self.max_workers = max_workers
             self.futures = []
             self.shutdown_calls = []
@@ -1073,9 +1081,16 @@ def test_parallel_keyboard_interrupt_drains_running_workers(
     class FakeProcessPoolExecutor:
 
         instance = None
-
-        def __init__(self, max_workers):
+        
+        def __init__(
+            self,
+            max_workers,
+            initializer=None,
+            initargs=(),
+        ):
             self.max_workers = max_workers
+            self.initializer = initializer
+            self.initargs = initargs
             self.futures = []
             self.delayed_results = {}
             self.shutdown_calls = []

@@ -26,9 +26,8 @@ RESUME = False
 
 RESULTS_DIR = Path("manual_interrupt_results")
 
-CAMPAIGN_ID = "manual_interrupt_campaign"
-EXPERIMENT_ID = "manual_interrupt_experiment"
-
+CAMPAIGN_ID = "manual_interrupt_experiment_sigint_fix"
+EXPERIMENT_ID = "manual_interrupt_experiment_sigint_fix"
 
 # ---------------------------------------------------------
 # Slow objective function

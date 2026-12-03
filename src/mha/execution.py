@@ -33,6 +33,7 @@ from mha.core import (
 )
 from mha.storage import ResultStore
 from mha.validation import ResultValidator
+import signal
 
 
 # ---------------------------------------------------------------------
@@ -180,6 +181,15 @@ def _metadata_fingerprint(metadata: dict) -> str:
 # ---------------------------------------------------------------------
 # Process worker
 # ---------------------------------------------------------------------
+
+def _ignore_worker_sigint() -> None:
+    """
+    Prevent worker processes from receiving Ctrl+C.
+
+    The main process exclusively handles KeyboardInterrupt
+    and coordinates graceful shutdown.
+    """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 def _execute_trial_worker(
     trial_runner: TrialRunner,
@@ -1317,8 +1327,10 @@ class ExperimentRunner:
 
             return
 
-        executor = ProcessPoolExecutor(max_workers=n_jobs)
-
+        executor = ProcessPoolExecutor(
+            max_workers=n_jobs,
+            initializer=_ignore_worker_sigint,
+        )
         future_to_context = {}
         next_context_index = 0
         interrupted = False
