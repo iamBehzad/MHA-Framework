@@ -1,4 +1,3 @@
-
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
@@ -28,6 +27,7 @@ dev = [
 
 benchmarks = [
     "opfunu==1.0.4",
+    "enoppy==0.1.1",
 ]
 
 
