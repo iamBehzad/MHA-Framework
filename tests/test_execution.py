@@ -19,6 +19,7 @@ from concurrent.futures.process import BrokenProcessPool
 
 import mha.execution as execution_module
 
+import json
 
 # ---------------------------------------------------------------------
 # Module-level functions
@@ -814,6 +815,7 @@ def test_experiment_runner_rejects_existing_results_without_resume(
     with pytest.raises(FileExistsError):
         experiment_runner.run(metadata, sphere_function)
 
+
 def test_resume_rejects_trial_incompatible_with_metadata(
     experiment_runner,
 ):
@@ -824,7 +826,9 @@ def test_resume_rejects_trial_incompatible_with_metadata(
         sphere_function,
     )
 
-    trial = experiment_runner.result_store.load_trial(
+    result_store = experiment_runner.result_store
+
+    trial = result_store.load_trial(
         metadata["experiment"]["campaign_id"],
         metadata["experiment"]["id"],
         42,
@@ -832,9 +836,19 @@ def test_resume_rejects_trial_incompatible_with_metadata(
 
     trial["configuration"]["algorithm_name"] = "AnotherAlgorithm"
 
-    experiment_runner.result_store.save_trial(
-        trial,
+    trial_path = result_store._trial_path(
         metadata["experiment"]["campaign_id"],
+        metadata["experiment"]["id"],
+        42,
+    )
+
+    trial_path.write_text(
+        json.dumps(
+            trial,
+            ensure_ascii=False,
+            indent=4,
+        ),
+        encoding="utf-8",
     )
 
     with pytest.raises(
@@ -845,7 +859,8 @@ def test_resume_rejects_trial_incompatible_with_metadata(
             metadata,
             sphere_function,
             resume=True,
-        )
+        )        
+        
 # ---------------------------------------------------------------------
 # Parallel ExperimentRunner
 # ---------------------------------------------------------------------
@@ -1242,3 +1257,4 @@ def test_parallel_keyboard_interrupt_drains_running_workers(
             "cancel_futures": True,
         }
     ]
+

@@ -5,6 +5,8 @@ import pytest
 
 from mha.storage import ResultStore
 
+import json
+
 
 CAMPAIGN_ID = "campaign_001"
 EXPERIMENT_ID = "exp_001"
@@ -1338,3 +1340,4 @@ def test_atomic_write_does_not_leave_temp_files(
     ]
 
     assert temp_files == []
+
