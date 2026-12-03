@@ -590,6 +590,7 @@ class ResultValidator:
                 break
 
         if self._is_integer(actual_fe, minimum=0):
+
             if len(convergence) > actual_fe:
                 errors.append(
                     "Number of convergence records cannot exceed actual_fe."
@@ -598,6 +599,15 @@ class ResultValidator:
             if any(fe > actual_fe for fe, _ in valid_convergence):
                 errors.append(
                     "A convergence FE value cannot exceed actual_fe."
+                )
+
+            if (
+                status == "success"
+                and len(convergence) != actual_fe
+            ):
+                errors.append(
+                    "A successful trial must have exactly one "
+                    "convergence record per actual FE."
                 )
 
         # A successful trial must have a final convergence value

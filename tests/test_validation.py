@@ -40,9 +40,15 @@ def valid_trial():
             "internal_fe": 100,
         },
         "convergence": [
-            {"fe": 1, "best_fitness": 9.0},
-            {"fe": 25, "best_fitness": 5.0},
-            {"fe": 100, "best_fitness": 2.0},
+            {
+                "fe": fe,
+                "best_fitness": (
+                    9.0 if fe < 25
+                    else 5.0 if fe < 100
+                    else 2.0
+                ),
+            }
+            for fe in range(1, 101)
         ],
         "environment": {
             "python": {
@@ -462,8 +468,7 @@ def test_convergence_fe_cannot_exceed_actual_fe(
     with pytest.raises(ValueError, match="cannot exceed actual_fe"):
         validator.validate_trial(valid_trial)
 
-
-def test_convergence_length_need_not_equal_actual_fe(
+def test_successful_trial_requires_exact_convergence_length(
     validator,
     valid_trial,
 ):
@@ -473,8 +478,29 @@ def test_convergence_length_need_not_equal_actual_fe(
         {"fe": 100, "best_fitness": 2.0},
     ]
 
-    assert validator.validate_trial(valid_trial) is True
+    with pytest.raises(
+        ValueError,
+        match="exactly one convergence record per actual FE",
+    ):
+        validator.validate_trial(valid_trial)
 
+
+def test_failed_trial_allows_shorter_convergence(
+    validator,
+    valid_trial,
+):
+    valid_trial["execution"]["status"] = "failed"
+
+    valid_trial["budget"]["actual_fe"] = 101
+    valid_trial["budget"]["internal_fe"] = 101
+
+    valid_trial["error"] = {
+        "type": "RuntimeError",
+        "message": "Objective evaluation failed.",
+        "stage": "optimization",
+    }
+
+    assert validator.validate_trial(valid_trial) is True
 
 def test_final_convergence_fitness_must_match_best(
     validator,
@@ -1041,3 +1067,11 @@ def test_audit_rejects_invalid_available_file_path(
             trial_results=[valid_trial, failed_trial],
             available_files=["../outside.json"],
         )
+def test_failed_trial_allows_shorter_convergence(
+    validator,
+    failed_trial,
+):
+    failed_trial["budget"]["actual_fe"] = 3
+    failed_trial["budget"]["internal_fe"] = 3
+
+    assert validator.validate_trial(failed_trial) is True
