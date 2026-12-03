@@ -26,6 +26,10 @@ dev = [
     "pytest",
 ]
 
+benchmarks = [
+    "opfunu==1.0.4",
+]
+
 
 [tool.setuptools.packages.find]
 where = ["src"]
