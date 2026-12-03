@@ -943,6 +943,12 @@ class ResultStore:
                     seed,
                 )
 
+                self.validator.validate_trial_compatibility(
+                    trial=trial,
+                    metadata=metadata,
+                    expected_seed=seed,
+                )
+
                 valid_trials.append(trial)
 
             except (ValueError, TypeError, FileNotFoundError) as exc:

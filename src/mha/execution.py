@@ -1256,45 +1256,19 @@ class ExperimentRunner:
     # Existing Trial compatibility
     # -----------------------------------------------------------------
 
-    @staticmethod
     def _check_existing_trial(
+        self,
         result: dict[str, Any],
         metadata: dict[str, Any],
         seed: int,
     ) -> None:
 
-        identity = result["identity"]
-        configuration = result["configuration"]
+        self.result_store.validator.validate_trial_compatibility(
+            trial=result,
+            metadata=metadata,
+            expected_seed=seed,
+        )
 
-        expected = {
-            "experiment_id": metadata["experiment"]["id"],
-            "trial_id": f"trial_{seed}",
-            "seed": seed,
-        }
-
-        for key, value in expected.items():
-            if identity.get(key) != value:
-                raise ValueError(
-                    f"Existing Trial has incompatible identity field {key!r}."
-                )
-
-        if configuration["algorithm_name"] != metadata["algorithm"]["name"]:
-            raise ValueError(
-                "Existing Trial has an incompatible algorithm."
-            )
-
-        if configuration["problem_name"] != metadata["problem"]["name"]:
-            raise ValueError(
-                "Existing Trial has an incompatible problem."
-            )
-
-        if (
-            result["budget"]["requested_fe"]
-            != metadata["budget"]["max_fe"]
-        ):
-            raise ValueError(
-                "Existing Trial has an incompatible FE budget."
-            )
 
     # -----------------------------------------------------------------
     # Sequential / Parallel unified execution

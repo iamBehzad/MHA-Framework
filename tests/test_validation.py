@@ -1154,3 +1154,59 @@ def test_v11_trial_requires_minmax(
         validator.validate_trial(valid_trial)
 
 
+def test_validate_trial_compatibility_accepts_matching_trial(
+    validator,
+    valid_trial,
+):
+    metadata = {
+        "experiment": {
+            "id": "exp_001",
+        },
+        "algorithm": {
+            "name": "TestAlgorithm",
+        },
+        "problem": {
+            "name": "TestProblem",
+        },
+        "budget": {
+            "max_fe": 100,
+        },
+    }
+
+    assert validator.validate_trial_compatibility(
+        trial=valid_trial,
+        metadata=metadata,
+        expected_seed=42,
+    ) is True
+
+def test_validate_trial_compatibility_rejects_mismatched_seed(
+    validator,
+    valid_trial,
+):
+    metadata = {
+        "experiment": {
+            "id": "exp_001",
+        },
+        "algorithm": {
+            "name": "TestAlgorithm",
+        },
+        "problem": {
+            "name": "TestProblem",
+        },
+        "budget": {
+            "max_fe": 100,
+        },
+    }
+
+    mismatched_trial = copy.deepcopy(valid_trial)
+    mismatched_trial["identity"]["trial_id"] = "trial_123"
+
+    with pytest.raises(
+        ValueError,
+        match="incompatible identity field 'seed'",
+    ):
+        validator.validate_trial_compatibility(
+            trial=mismatched_trial,
+            metadata=metadata,
+            expected_seed=123,
+        )

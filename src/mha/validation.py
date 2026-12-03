@@ -721,6 +721,94 @@ class ResultValidator:
             )
 
         return True
+    
+    @staticmethod
+    def validate_trial_compatibility(
+        trial: Any,
+        metadata: Any,
+        expected_seed: int,
+    ) -> bool:
+        """
+        Validate a TrialResult against its Experiment Metadata.
+
+        The TrialResult must already have passed structural validation.
+        This method checks cross-artifact compatibility only.
+        """
+
+        trial_data = ResultValidator._to_dict(
+            trial,
+            "TrialResult",
+        )
+        metadata_data = ResultValidator._to_dict(
+            metadata,
+            "Experiment metadata",
+        )
+
+        if not ResultValidator._is_integer(
+            expected_seed,
+            minimum=0,
+        ):
+            raise ValueError(
+                "expected_seed must be a non-negative integer."
+            )
+
+        identity = trial_data.get("identity")
+        configuration = trial_data.get("configuration")
+        budget = trial_data.get("budget")
+
+        if not isinstance(identity, dict):
+            raise ValueError(
+                "TrialResult identity must be a dictionary."
+            )
+
+        if not isinstance(configuration, dict):
+            raise ValueError(
+                "TrialResult configuration must be a dictionary."
+            )
+
+        if not isinstance(budget, dict):
+            raise ValueError(
+                "TrialResult budget must be a dictionary."
+            )
+
+        expected_identity = {
+            "experiment_id": metadata_data["experiment"]["id"],
+            "trial_id": f"trial_{expected_seed}",
+            "seed": expected_seed,
+        }
+
+        for key, expected_value in expected_identity.items():
+            if identity.get(key) != expected_value:
+                raise ValueError(
+                    "Existing Trial has incompatible identity "
+                    f"field {key!r}."
+                )
+
+        if (
+            configuration.get("algorithm_name")
+            != metadata_data["algorithm"]["name"]
+        ):
+            raise ValueError(
+                "Existing Trial has an incompatible algorithm."
+            )
+
+        if (
+            configuration.get("problem_name")
+            != metadata_data["problem"]["name"]
+        ):
+            raise ValueError(
+                "Existing Trial has an incompatible problem."
+            )
+
+        if (
+            budget.get("requested_fe")
+            != metadata_data["budget"]["max_fe"]
+        ):
+            raise ValueError(
+                "Existing Trial has an incompatible FE budget."
+            )
+
+        return True    
 
     def validate_experiment(self, result: Any) -> bool:
         """Validate one ExperimentResult against Frozen v1.0."""

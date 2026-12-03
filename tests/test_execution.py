@@ -814,7 +814,38 @@ def test_experiment_runner_rejects_existing_results_without_resume(
     with pytest.raises(FileExistsError):
         experiment_runner.run(metadata, sphere_function)
 
+def test_resume_rejects_trial_incompatible_with_metadata(
+    experiment_runner,
+):
+    metadata = make_metadata(seeds=(42,))
 
+    experiment_runner.run(
+        metadata,
+        sphere_function,
+    )
+
+    trial = experiment_runner.result_store.load_trial(
+        metadata["experiment"]["campaign_id"],
+        metadata["experiment"]["id"],
+        42,
+    )
+
+    trial["configuration"]["algorithm_name"] = "AnotherAlgorithm"
+
+    experiment_runner.result_store.save_trial(
+        trial,
+        metadata["experiment"]["campaign_id"],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="incompatible algorithm",
+    ):
+        experiment_runner.run(
+            metadata,
+            sphere_function,
+            resume=True,
+        )
 # ---------------------------------------------------------------------
 # Parallel ExperimentRunner
 # ---------------------------------------------------------------------

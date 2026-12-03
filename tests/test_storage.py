@@ -120,7 +120,7 @@ def valid_trial():
             "best_solution": [0.5, 0.5],
         },
         "budget": {
-            "requested_fe": 2,
+            "requested_fe": 20,
             "actual_fe": 2,
             "internal_fe": 2,
         },
@@ -1049,7 +1049,77 @@ def test_audit_experiment_detects_unexpected_trial_seed(
     assert report["is_complete"] is False
     assert report["unexpected_file_seeds"] == [99]
 
+@pytest.mark.parametrize(
+    ("section", "key", "invalid_value", "expected_error"),
+    [
+        (
+            "identity",
+            "trial_id",
+            "trial_999",
+            "incompatible identity field 'trial_id'",
+        ),
+        (
+            "configuration",
+            "algorithm_name",
+            "AnotherAlgorithm",
+            "incompatible algorithm",
+        ),
+        (
+            "configuration",
+            "problem_name",
+            "AnotherProblem",
+            "incompatible problem",
+        ),
+        (
+            "budget",
+            "requested_fe",
+            999,
+            "incompatible FE budget",
+        ),
+    ],
+)
+def test_audit_experiment_detects_metadata_incompatible_trial(
+    store,
+    valid_metadata,
+    valid_trial,
+    section,
+    key,
+    invalid_value,
+    expected_error,
+):
+    setup_metadata(store, valid_metadata)
 
+    # One incompatible Trial and one valid Trial.
+    incompatible_trial = make_trial(valid_trial, 42)
+    valid_second_trial = make_trial(valid_trial, 43)
+
+    incompatible_trial[section][key] = invalid_value
+
+    store.save_trial(
+        incompatible_trial,
+        CAMPAIGN_ID,
+    )
+    store.save_trial(
+        valid_second_trial,
+        CAMPAIGN_ID,
+    )
+
+    report = store.audit_experiment(
+        CAMPAIGN_ID,
+        EXPERIMENT_ID,
+    )
+
+    assert report["is_complete"] is False
+    assert report["valid_trials"] == 1
+    assert len(report["invalid_trials"]) == 1
+    assert report["invalid_trials"][0]["seed"] == 42
+    assert expected_error in report["invalid_trials"][0]["error"]
+
+    assert any(
+        expected_error in error
+        for error in report["errors"]
+    )
+    assert report["missing_valid_trial_seeds"] == [42]
 # ======================================================
 # Recovery
 # ======================================================
