@@ -25,6 +25,27 @@ import json
 # Module-level functions
 # Required for Windows multiprocessing spawn
 # ---------------------------------------------------------------------
+class RegistryIntegrationDE(DE.OriginalDE):
+    """Custom optimizer for Registry-TrialRunner integration testing."""
+
+    def __init__(
+        self,
+        epoch: int = 10,
+        pop_size: int = 10,
+        research_parameter: int = 17,
+    ):
+        if research_parameter != 17:
+            raise ValueError(
+                "Invalid research_parameter."
+            )
+
+        self.research_parameter = research_parameter
+
+        super().__init__(
+            epoch=epoch,
+            pop_size=pop_size,
+        )
+
 
 def sphere_function(solution):
     return float(np.sum(np.asarray(solution) ** 2))
@@ -327,6 +348,44 @@ def test_tracker_counts_all_successful_objective_calls(trial_runner):
     assert calls["count"] == result.budget["actual_fe"]
     assert result.budget["actual_fe"] == len(result.convergence)
 
+
+def test_trial_runner_executes_custom_registered_optimizer():
+    registry = AlgorithmRegistry()
+
+    registry.register(
+        "CustomDE",
+        RegistryIntegrationDE,
+    )
+
+    runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+    )
+
+    context = make_context()
+
+    context["identity"]["algorithm"] = "CustomDE"
+
+    context["configuration"]["algorithm_params"] = {
+        "epoch": 10,
+        "pop_size": 10,
+        "research_parameter": 17,
+    }
+
+    result = runner.run(context)
+
+    assert result.execution["status"] == "success"
+
+    assert result.configuration["algorithm_name"] == "CustomDE"
+
+    assert result.optimization["best_fitness"] is not None
+    assert result.optimization["best_solution"] is not None
+
+    assert result.budget["actual_fe"] >= result.budget["requested_fe"]
+
+    assert len(result.convergence) == result.budget["actual_fe"]
+
+    assert ResultValidator().validate_trial(result)
 
 # ---------------------------------------------------------------------
 # TrialRunner: failures
