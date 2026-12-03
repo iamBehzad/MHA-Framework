@@ -1,4 +1,8 @@
 
+import platform
+from datetime import datetime, timezone
+from importlib.metadata import version
+
 import numpy as np
 import pytest
 
@@ -12,7 +16,8 @@ from mha.validation import ResultValidator
 
 
 # ---------------------------------------------------------------------
-# Module-level functions: required for Windows multiprocessing spawn
+# Module-level functions
+# Required for Windows multiprocessing spawn
 # ---------------------------------------------------------------------
 
 def sphere_function(solution):
@@ -20,7 +25,7 @@ def sphere_function(solution):
 
 
 def failing_sphere_function(solution):
-    raise RuntimeError("Intentional parallel objective failure.")
+    raise RuntimeError("Intentional objective failure.")
 
 
 def make_problem(trial_context, tracker):
@@ -34,34 +39,39 @@ def make_problem(trial_context, tracker):
     )
 
 
+def failing_problem_factory(trial_context, tracker):
+    raise RuntimeError("Intentional Problem Factory failure.")
+
+
+def wrong_tracker_factory(trial_context, tracker):
+    another_tracker = EvaluationTracker(
+        objective_function=trial_context["objective_function"],
+        minmax=trial_context["configuration"]["minmax"],
+    )
+
+    return make_problem(trial_context, another_tracker)
+
+
 # ---------------------------------------------------------------------
-# Fixtures and context builders
+# Metadata builder
 # ---------------------------------------------------------------------
 
-def make_context(
-    objective_function=sphere_function,
-    max_fe=40,
-    seed=42,
-):
+def make_environment():
     return {
-        "identity": {
-            "experiment_id": "sphere_de_test",
-            "trial_id": f"trial_{seed}",
-            "algorithm": "DE",
-            "problem": "Sphere",
-            "seed": seed,
+        "python": {
+            "version": platform.python_version(),
+            "implementation": platform.python_implementation(),
         },
-        "configuration": {
-            "dimension": 10,
-            "minmax": "min",
-            "algorithm_params": {
-                "epoch": 10,
-                "pop_size": 10,
-            },
+        "packages": {
+            "mealpy": version("mealpy"),
+            "numpy": version("numpy"),
+            "scipy": version("scipy"),
         },
-        "budget": {"max_fe": max_fe},
-        "objective_function": objective_function,
-        "problem_data": {"bounds": (-10, 10)},
+        "system": {
+            "os": platform.system(),
+            "platform": platform.platform(),
+            "architecture": platform.machine() or "unknown",
+        },
     }
 
 
@@ -71,41 +81,77 @@ def make_metadata(
     mode="sequential",
     n_jobs=1,
 ):
+    algorithm_class = DE.OriginalDE
+
     return {
+        "schema_version": "1.0",
+
         "experiment": {
             "id": "sphere_de_experiment",
             "name": "Sphere optimization using DE",
             "description": "ExperimentRunner integration test",
             "campaign_id": "sphere_campaign",
+            "created_at": "2026-11-28T10:00:00+00:00",
         },
+
         "algorithm": {
             "name": "DE",
+            "module": algorithm_class.__module__,
+            "class": algorithm_class.__name__,
+            "package": {
+                "name": "mealpy",
+                "version": version("mealpy"),
+            },
             "parameters": {
                 "epoch": 10,
                 "pop_size": 10,
             },
+            "source": None,
         },
+
         "problem": {
             "name": "Sphere",
-            "dimension": 10,
+            "category": "benchmark",
+            "objective": "Sphere",
             "minmax": "min",
-            "bounds": (-10, 10),
+            "dimension": 10,
+            "bounds": {
+                "lower": -10,
+                "upper": 10,
+            },
             "metadata": {},
         },
+
         "budget": {
-            "type": "max_fe",
+            "type": "function_evaluations",
             "max_fe": max_fe,
+            "termination_policy": "mealpy_native",
         },
+
         "trials": {
             "seeds": list(seeds),
         },
+
         "execution": {
             "mode": mode,
             "n_jobs": n_jobs,
             "optimizer_mode": "single",
         },
+
+        "reproducibility": {
+            "seed_policy": "per_trial",
+            "seed_control": "mealpy_optimizer",
+            "rng_policy": "algorithm_dependent",
+            "verification": "not_verified",
+        },
+
+        "environment": make_environment(),
     }
 
+
+# ---------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------
 
 @pytest.fixture
 def registry():
@@ -135,34 +181,104 @@ def experiment_runner(trial_runner, store):
     )
 
 
+def make_context(
+    objective_function=sphere_function,
+    max_fe=40,
+    seed=42,
+):
+    return {
+        "identity": {
+            "experiment_id": "sphere_de_experiment",
+            "trial_id": f"trial_{seed}",
+            "algorithm": "DE",
+            "problem": "Sphere",
+            "seed": seed,
+        },
+        "configuration": {
+            "dimension": 10,
+            "minmax": "min",
+            "algorithm_params": {
+                "epoch": 10,
+                "pop_size": 10,
+            },
+        },
+        "budget": {
+            "max_fe": max_fe,
+        },
+        "objective_function": objective_function,
+        "problem_data": {
+            "bounds": (-10, 10),
+            "metadata": {},
+        },
+    }
+
+
 # ---------------------------------------------------------------------
-# TrialRunner tests
+# TrialRunner: successful execution
 # ---------------------------------------------------------------------
 
 def test_trial_runner_executes_real_mealpy_algorithm(trial_runner):
     result = trial_runner.run(make_context())
 
     assert result.execution["status"] == "success"
-    assert result.identity["algorithm"] == "DE"
-    assert result.identity["problem"] == "Sphere"
 
-    assert result.budget["actual_fe"] >= result.budget["requested_fe"]
-    assert result.budget["actual_fe"] == len(result.convergence)
+    assert result.identity == {
+        "experiment_id": "sphere_de_experiment",
+        "trial_id": "trial_42",
+        "seed": 42,
+    }
+
+    assert result.configuration == {
+        "algorithm_name": "DE",
+        "problem_name": "Sphere",
+    }
 
     assert result.optimization["best_fitness"] is not None
     assert len(result.optimization["best_solution"]) == 10
 
     assert np.isfinite(result.optimization["best_fitness"])
-    assert np.all(np.isfinite(result.optimization["best_solution"]))
-    assert result.execution["runtime_seconds"] >= 0
+    assert np.all(
+        np.isfinite(result.optimization["best_solution"])
+    )
+
+    assert result.budget["actual_fe"] >= result.budget["requested_fe"]
+    assert result.budget["actual_fe"] == len(result.convergence)
+
+    assert result.execution["runtime"] >= 0
+
+    start = datetime.fromisoformat(
+        result.execution["start_timestamp"]
+    )
+    end = datetime.fromisoformat(
+        result.execution["end_timestamp"]
+    )
+
+    assert start.tzinfo is not None
+    assert end.tzinfo is not None
+    assert end >= start
 
 
 def test_trial_result_passes_validator(trial_runner):
     result = trial_runner.run(make_context())
-    ResultValidator().validate_trial(result)
+
+    assert ResultValidator().validate_trial(result) is True
 
 
-def test_tracker_counts_all_objective_calls(trial_runner):
+def test_trial_environment_uses_nested_schema(trial_runner):
+    result = trial_runner.run(make_context())
+
+    assert set(result.environment) == {
+        "python",
+        "packages",
+        "system",
+    }
+
+    assert "version" in result.environment["python"]
+    assert "mealpy" in result.environment["packages"]
+    assert "architecture" in result.environment["system"]
+
+
+def test_tracker_counts_all_successful_objective_calls(trial_runner):
     calls = {"count": 0}
 
     def counted_sphere(solution):
@@ -175,51 +291,81 @@ def test_tracker_counts_all_objective_calls(trial_runner):
 
     assert result.execution["status"] == "success"
     assert calls["count"] == result.budget["actual_fe"]
+    assert result.budget["actual_fe"] == len(result.convergence)
 
+
+# ---------------------------------------------------------------------
+# TrialRunner: failures
+# ---------------------------------------------------------------------
 
 def test_failed_objective_produces_failed_trial(trial_runner):
-    def failing_objective(solution):
-        raise RuntimeError("Intentional objective failure.")
-
     result = trial_runner.run(
-        make_context(objective_function=failing_objective)
+        make_context(objective_function=failing_sphere_function)
     )
 
     assert result.execution["status"] == "failed"
     assert result.error["type"] == "RuntimeError"
+    assert result.error["stage"] == "optimization"
+
     assert result.budget["actual_fe"] == 1
     assert result.convergence == []
     assert result.optimization["best_fitness"] is None
+    assert result.optimization["best_solution"] is None
+
+    assert ResultValidator().validate_trial(result)
 
 
 def test_problem_factory_failure_produces_failed_trial(registry):
-    def failing_factory(trial_context, tracker):
-        raise RuntimeError("Intentional problem factory failure.")
+    runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=failing_problem_factory,
+    )
 
-    runner = TrialRunner(registry, failing_factory)
     result = runner.run(make_context())
 
     assert result.execution["status"] == "failed"
     assert result.error["type"] == "RuntimeError"
+    assert result.error["stage"] == "initialization"
     assert result.budget["actual_fe"] == 0
+
+    assert ResultValidator().validate_trial(result)
 
 
 def test_problem_factory_must_use_supplied_tracker(registry):
-    def wrong_tracker_factory(trial_context, tracker):
-        another_tracker = EvaluationTracker(
-            objective_function=trial_context["objective_function"],
-            minmax=trial_context["configuration"]["minmax"],
-        )
-        return make_problem(trial_context, another_tracker)
+    runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=wrong_tracker_factory,
+    )
 
-    runner = TrialRunner(registry, wrong_tracker_factory)
     result = runner.run(make_context())
 
     assert result.execution["status"] == "failed"
     assert result.error["type"] == "ValueError"
+    assert result.error["stage"] == "initialization"
 
 
-def test_invalid_context_is_rejected_before_execution(trial_runner):
+def test_unknown_algorithm_produces_failed_trial(registry):
+    runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+    )
+
+    context = make_context()
+    context["identity"]["algorithm"] = "UNKNOWN"
+
+    result = runner.run(context)
+
+    assert result.execution["status"] == "failed"
+    assert result.error["type"] == "KeyError"
+    assert result.error["stage"] == "initialization"
+    assert result.budget["actual_fe"] == 0
+
+
+# ---------------------------------------------------------------------
+# TrialRunner: context validation
+# ---------------------------------------------------------------------
+
+def test_invalid_context_is_rejected(trial_runner):
     context = make_context()
     del context["identity"]["seed"]
 
@@ -234,42 +380,181 @@ def test_invalid_max_fe_is_rejected(trial_runner):
 
 def test_invalid_objective_function_is_rejected(trial_runner):
     with pytest.raises(TypeError, match="objective_function"):
-        trial_runner.run(make_context(objective_function=None))
-
-
-def test_unknown_algorithm_produces_failed_trial(registry):
-    runner = TrialRunner(registry, make_problem)
-    context = make_context()
-    context["identity"]["algorithm"] = "UNKNOWN"
-
-    result = runner.run(context)
-
-    assert result.execution["status"] == "failed"
-    assert result.error["type"] == "KeyError"
-    assert result.budget["actual_fe"] == 0
+        trial_runner.run(
+            make_context(objective_function=None)
+        )
 
 
 # ---------------------------------------------------------------------
-# Sequential ExperimentRunner tests
+# Metadata validation
 # ---------------------------------------------------------------------
 
-def test_experiment_runner_executes_all_trials(experiment_runner):
+def test_metadata_accepts_frozen_v1_schema(experiment_runner):
+    metadata = make_metadata()
+
+    validated = experiment_runner._validate_metadata(metadata)
+
+    assert validated["schema_version"] == "1.0"
+    assert validated["trials"]["seeds"] == [42, 43]
+
+
+def test_metadata_rejects_unknown_top_level_key(experiment_runner):
+    metadata = make_metadata()
+    metadata["unknown"] = True
+
+    with pytest.raises(ValueError, match="unknown"):
+        experiment_runner._validate_metadata(metadata)
+
+
+def test_metadata_rejects_unknown_nested_key(experiment_runner):
+    metadata = make_metadata()
+    metadata["problem"]["unknown"] = True
+
+    with pytest.raises(ValueError, match="unknown"):
+        experiment_runner._validate_metadata(metadata)
+
+
+def test_metadata_rejects_duplicate_seeds(experiment_runner):
+    metadata = make_metadata(seeds=(42, 42))
+
+    with pytest.raises(ValueError, match="unique"):
+        experiment_runner._validate_metadata(metadata)
+
+
+def test_metadata_rejects_invalid_bounds_dimension(experiment_runner):
+    metadata = make_metadata()
+    metadata["problem"]["bounds"] = {
+        "lower": [-10, -10],
+        "upper": [10, 10],
+    }
+
+    with pytest.raises(ValueError, match="length"):
+        experiment_runner._validate_metadata(metadata)
+
+
+def test_metadata_rejects_boolean_bounds(experiment_runner):
+    metadata = make_metadata()
+    metadata["problem"]["bounds"] = {
+        "lower": False,
+        "upper": 10,
+    }
+
+    with pytest.raises(TypeError, match="boolean"):
+        experiment_runner._validate_metadata(metadata)
+
+
+def test_metadata_rejects_invalid_optimizer_mode(experiment_runner):
+    metadata = make_metadata()
+    metadata["execution"]["optimizer_mode"] = "thread"
+
+    with pytest.raises(ValueError, match="optimizer_mode"):
+        experiment_runner._validate_metadata(metadata)
+
+
+def test_metadata_rejects_invalid_execution_mode(experiment_runner):
+    metadata = make_metadata()
+    metadata["execution"]["mode"] = "thread"
+
+    with pytest.raises(ValueError, match="execution.mode"):
+        experiment_runner._validate_metadata(metadata)
+
+
+# ---------------------------------------------------------------------
+# Preflight
+# ---------------------------------------------------------------------
+
+def test_preflight_rejects_unknown_algorithm_before_artifacts(
+    experiment_runner,
+    store,
+):
+    metadata = make_metadata()
+    metadata["algorithm"]["name"] = "UNKNOWN"
+
+    with pytest.raises(KeyError):
+        experiment_runner.run(metadata, sphere_function)
+
+    inspection = store.inspect_experiment(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert inspection["metadata_exists"] is False
+    assert inspection["experiment_result_exists"] is False
+
+
+
+def test_preflight_rejects_package_version_mismatch(
+    experiment_runner,
+    store,
+):
+    metadata = make_metadata()
+    metadata["algorithm"]["package"]["version"] = "0.0.0"
+
+    with pytest.raises(ValueError, match="Package version mismatch"):
+        experiment_runner.run(metadata, sphere_function)
+
+    inspection = store.inspect_experiment(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert inspection["metadata_exists"] is False
+    assert inspection["experiment_result_exists"] is False
+
+
+
+def test_preflight_rejects_problem_factory_failure_before_artifacts(
+    registry,
+    store,
+):
+    runner = ExperimentRunner(
+        TrialRunner(registry, failing_problem_factory),
+        store,
+    )
+
+    with pytest.raises(RuntimeError, match="Problem Factory"):
+        runner.run(make_metadata(), sphere_function)
+
+    inspection = store.inspect_experiment(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert inspection["metadata_exists"] is False
+    assert inspection["experiment_result_exists"] is False
+
+
+# ---------------------------------------------------------------------
+# Sequential ExperimentRunner
+# ---------------------------------------------------------------------
+
+def test_experiment_runner_executes_all_trials(
+    experiment_runner,
+):
     result = experiment_runner.run(
         make_metadata(seeds=(42, 43)),
         sphere_function,
     )
 
     assert result.status == "completed"
-    assert result.counts == {
-        "total": 2,
-        "success": 2,
-        "failed": 0,
-        "cancelled": 0,
-        "interrupted": 0,
+
+    assert result.execution_summary == {
+        "total_trials": 2,
+        "finished_trials": 2,
+        "successful_trials": 2,
+        "failed_trials": 0,
+        "cancelled_trials": 0,
+        "interrupted_trials": 0,
     }
 
+    assert len(result.trial_results) == 2
 
-def test_experiment_runner_saves_trials_and_experiment(
+    assert [
+        item["seed"] for item in result.trial_results
+    ] == [42, 43]
+
+
+def test_experiment_runner_saves_metadata_trials_and_result(
     experiment_runner,
     store,
 ):
@@ -278,28 +563,81 @@ def test_experiment_runner_saves_trials_and_experiment(
         sphere_function,
     )
 
-    saved_trials = store.load_trials("sphere_de_experiment")
-    saved_experiment = store.load_experiment("sphere_de_experiment")
+    saved_metadata = store.load_metadata(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
 
+    saved_trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    saved_result = store.load_experiment_result(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert saved_metadata["schema_version"] == "1.0"
     assert len(saved_trials) == 2
-    assert saved_experiment["status"] == "completed"
+    assert saved_result["status"] == "completed"
+    assert saved_result["execution_summary"]["successful_trials"] == 2
 
 
-def test_experiment_runner_isolates_trial_failures(experiment_runner):
+def test_experiment_runner_isolates_trial_failures(
+    experiment_runner,
+):
     result = experiment_runner.run(
         make_metadata(seeds=(42, 43)),
         failing_sphere_function,
     )
 
     assert result.status == "completed"
-    assert result.counts["failed"] == 2
-    assert result.counts["success"] == 0
+    assert result.execution_summary["failed_trials"] == 2
+    assert result.execution_summary["successful_trials"] == 0
 
+
+def test_failed_trial_does_not_fail_experiment(
+    experiment_runner,
+):
+    result = experiment_runner.run(
+        make_metadata(seeds=(42, 43)),
+        sphere_function,
+    )
+
+    assert result.status == "completed"
+    assert result.execution_summary["finished_trials"] == 2
+
+
+def test_experiment_result_timing_is_valid(
+    experiment_runner,
+):
+    result = experiment_runner.run(
+        make_metadata(seeds=(42,)),
+        sphere_function,
+    )
+
+    timing = result.timing
+
+    assert timing["runtime"] >= 0
+
+    start = datetime.fromisoformat(timing["start_timestamp"])
+    end = datetime.fromisoformat(timing["end_timestamp"])
+
+    assert start.tzinfo is not None
+    assert end.tzinfo is not None
+    assert end >= start
+
+
+# ---------------------------------------------------------------------
+# Resume and Retry
+# ---------------------------------------------------------------------
 
 def test_experiment_runner_reuses_successful_trials_on_resume(
     experiment_runner,
 ):
     metadata = make_metadata(seeds=(42, 43))
+
     experiment_runner.run(metadata, sphere_function)
 
     resumed = experiment_runner.run(
@@ -308,14 +646,20 @@ def test_experiment_runner_reuses_successful_trials_on_resume(
         resume=True,
     )
 
-    assert resumed.counts["success"] == 2
-    assert resumed.counts["failed"] == 0
+    assert resumed.status == "completed"
+    assert resumed.execution_summary["successful_trials"] == 2
+    assert resumed.execution_summary["failed_trials"] == 0
 
 
-def test_experiment_runner_can_retry_failed_trials(experiment_runner):
+def test_experiment_runner_can_retry_failed_trials(
+    experiment_runner,
+):
     metadata = make_metadata(seeds=(42,))
 
-    experiment_runner.run(metadata, failing_sphere_function)
+    experiment_runner.run(
+        metadata,
+        failing_sphere_function,
+    )
 
     result = experiment_runner.run(
         metadata,
@@ -324,15 +668,19 @@ def test_experiment_runner_can_retry_failed_trials(experiment_runner):
         retry_failed=True,
     )
 
-    assert result.counts["success"] == 1
-    assert result.counts["failed"] == 0
+    assert result.execution_summary["successful_trials"] == 1
+    assert result.execution_summary["failed_trials"] == 0
 
 
 def test_experiment_runner_preserves_failed_trials_without_retry(
     experiment_runner,
 ):
     metadata = make_metadata(seeds=(42,))
-    experiment_runner.run(metadata, failing_sphere_function)
+
+    experiment_runner.run(
+        metadata,
+        failing_sphere_function,
+    )
 
     result = experiment_runner.run(
         metadata,
@@ -340,48 +688,21 @@ def test_experiment_runner_preserves_failed_trials_without_retry(
         resume=True,
     )
 
-    assert result.counts["failed"] == 1
-    assert result.counts["success"] == 0
+    assert result.execution_summary["failed_trials"] == 1
+    assert result.execution_summary["successful_trials"] == 0
 
 
-def test_experiment_runner_rejects_duplicate_seeds(experiment_runner):
-    with pytest.raises(ValueError, match="unique"):
-        experiment_runner.run(
-            make_metadata(seeds=(42, 42)),
-            sphere_function,
-        )
-
-
-def test_experiment_runner_rejects_invalid_optimizer_mode(
-    experiment_runner,
-):
-    metadata = make_metadata()
-    metadata["execution"]["optimizer_mode"] = "thread"
-
-    with pytest.raises(ValueError, match="optimizer_mode"):
-        experiment_runner.run(metadata, sphere_function)
-
-
-def test_experiment_runner_rejects_existing_results_without_resume(
+def test_resume_rejects_changed_metadata(
     experiment_runner,
 ):
     metadata = make_metadata(seeds=(42,))
-    experiment_runner.run(metadata, sphere_function)
 
-    with pytest.raises(FileExistsError):
-        experiment_runner.run(metadata, sphere_function)
-
-
-def test_experiment_runner_rejects_incompatible_existing_trial(
-    experiment_runner,
-):
-    metadata = make_metadata(seeds=(42,))
     experiment_runner.run(metadata, sphere_function)
 
     changed = make_metadata(seeds=(42,))
     changed["problem"]["dimension"] = 5
 
-    with pytest.raises(ValueError, match="incompatible dimension"):
+    with pytest.raises(ValueError, match="Metadata differs"):
         experiment_runner.run(
             changed,
             sphere_function,
@@ -389,11 +710,24 @@ def test_experiment_runner_rejects_incompatible_existing_trial(
         )
 
 
+def test_experiment_runner_rejects_existing_results_without_resume(
+    experiment_runner,
+):
+    metadata = make_metadata(seeds=(42,))
+
+    experiment_runner.run(metadata, sphere_function)
+
+    with pytest.raises(FileExistsError):
+        experiment_runner.run(metadata, sphere_function)
+
+
 # ---------------------------------------------------------------------
-# Parallel ExperimentRunner tests
+# Parallel ExperimentRunner
 # ---------------------------------------------------------------------
 
-def test_parallel_experiment_executes_all_trials(experiment_runner):
+def test_parallel_experiment_executes_all_trials(
+    experiment_runner,
+):
     metadata = make_metadata(
         seeds=(42, 43, 44, 45),
         mode="parallel",
@@ -403,11 +737,13 @@ def test_parallel_experiment_executes_all_trials(experiment_runner):
     result = experiment_runner.run(metadata, sphere_function)
 
     assert result.status == "completed"
-    assert result.counts["total"] == 4
-    assert result.counts["success"] == 4
-    assert result.counts["failed"] == 0
+    assert result.execution_summary["total_trials"] == 4
+    assert result.execution_summary["successful_trials"] == 4
+    assert result.execution_summary["failed_trials"] == 0
 
-    assert result.trial_files == [
+    assert [
+        item["result_file"] for item in result.trial_results
+    ] == [
         "trials/trial_42.json",
         "trials/trial_43.json",
         "trials/trial_44.json",
@@ -427,29 +763,42 @@ def test_parallel_results_are_saved_by_main_process(
 
     experiment_runner.run(metadata, sphere_function)
 
-    saved_trials = store.load_trials("sphere_de_experiment")
-    saved_experiment = store.load_experiment("sphere_de_experiment")
+    saved_trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    saved_result = store.load_experiment_result(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
 
     assert len(saved_trials) == 2
-    assert saved_experiment["status"] == "completed"
+    assert saved_result["status"] == "completed"
 
 
-def test_parallel_execution_isolates_objective_failures(experiment_runner):
+def test_parallel_execution_isolates_objective_failures(
+    experiment_runner,
+):
     metadata = make_metadata(
         seeds=(42, 43),
         mode="parallel",
         n_jobs=2,
     )
 
-    result = experiment_runner.run(metadata, failing_sphere_function)
+    result = experiment_runner.run(
+        metadata,
+        failing_sphere_function,
+    )
 
     assert result.status == "completed"
-    assert result.counts["failed"] == 2
-    assert result.counts["success"] == 0
+    assert result.execution_summary["failed_trials"] == 2
+    assert result.execution_summary["successful_trials"] == 0
 
 
 def test_parallel_execution_rejects_unpicklable_objective(
     experiment_runner,
+    store,
 ):
     metadata = make_metadata(
         seeds=(42, 43),
@@ -460,7 +809,17 @@ def test_parallel_execution_rejects_unpicklable_objective(
     unpicklable_objective = lambda solution: sphere_function(solution)
 
     with pytest.raises(TypeError, match="picklable"):
-        experiment_runner.run(metadata, unpicklable_objective)
+        experiment_runner.run(
+            metadata,
+            unpicklable_objective,
+        )
+
+    inspection = store.inspect_experiment(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert inspection["metadata_exists"] is False
 
 
 def test_parallel_execution_can_resume_successful_trials(
@@ -480,8 +839,8 @@ def test_parallel_execution_can_resume_successful_trials(
         resume=True,
     )
 
-    assert resumed.counts["success"] == 2
-    assert resumed.counts["failed"] == 0
+    assert resumed.execution_summary["successful_trials"] == 2
+    assert resumed.execution_summary["failed_trials"] == 0
 
 
 def test_parallel_execution_retries_failed_trials(
@@ -502,8 +861,8 @@ def test_parallel_execution_retries_failed_trials(
         retry_failed=True,
     )
 
-    assert retried.counts["success"] == 2
-    assert retried.counts["failed"] == 0
+    assert retried.execution_summary["successful_trials"] == 2
+    assert retried.execution_summary["failed_trials"] == 0
 
 
 def test_parallel_execution_requires_at_least_two_workers(

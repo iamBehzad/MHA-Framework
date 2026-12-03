@@ -1,13 +1,18 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 import platform
+import re
 import time
 import traceback
+
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from copy import deepcopy
+from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
-from numbers import Integral
+from numbers import Integral, Real
 from typing import Any, Callable
 
 import numpy as np
@@ -19,9 +24,152 @@ from mha.core import (
     ExperimentResult,
     OptimizationProblem,
     TrialResult,
+    validate_bounds,
 )
 from mha.storage import ResultStore
 from mha.validation import ResultValidator
+
+
+# ---------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------
+
+def _utc_now() -> str:
+    """Return an offset-aware UTC timestamp."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _package_version(package_name: str) -> str:
+    try:
+        return version(package_name)
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def _environment_snapshot() -> dict[str, Any]:
+    """Collect the environment of the process executing the Trial."""
+    return {
+        "python": {
+            "version": platform.python_version(),
+            "implementation": platform.python_implementation(),
+        },
+        "packages": {
+            "mealpy": _package_version("mealpy"),
+            "numpy": _package_version("numpy"),
+            "scipy": _package_version("scipy"),
+        },
+        "system": {
+            "os": platform.system(),
+            "platform": platform.platform(),
+            "architecture": platform.machine() or "unknown",
+        },
+    }
+
+
+def _error_payload(
+    exc: BaseException,
+    stage: str,
+) -> dict[str, str]:
+    return {
+        "type": type(exc).__name__,
+        "message": str(exc) or type(exc).__name__,
+        "traceback": traceback.format_exc(),
+        "stage": stage,
+    }
+
+
+def _is_integer(value: Any, minimum: int = 0) -> bool:
+    return (
+        isinstance(value, Integral)
+        and not isinstance(value, (bool, np.bool_))
+        and value >= minimum
+    )
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, Real)
+        and not isinstance(value, (bool, np.bool_))
+        and np.isfinite(float(value))
+    )
+
+
+def _is_non_empty_string(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _check_exact_keys(
+    data: dict,
+    expected: set[str],
+    section: str,
+) -> None:
+    if not isinstance(data, dict):
+        raise TypeError(f"{section} must be a dictionary.")
+
+    missing = expected - data.keys()
+    unknown = data.keys() - expected
+
+    if missing:
+        raise ValueError(
+            f"{section} is missing required fields: {sorted(missing)}"
+        )
+
+    if unknown:
+        raise ValueError(
+            f"{section} contains unknown fields: {sorted(unknown)}"
+        )
+
+
+def _validate_safe_id(value: Any, field: str) -> str:
+    if not _is_non_empty_string(value):
+        raise ValueError(f"{field} must be a non-empty string.")
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+        raise ValueError(f"{field} contains unsafe path characters.")
+
+    reserved = {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+
+    if value.split(".")[0].upper() in reserved:
+        raise ValueError(f"{field} is a reserved filesystem name.")
+
+    return value
+
+
+def _validate_timestamp(value: Any, field: str) -> None:
+    if not _is_non_empty_string(value):
+        raise ValueError(f"{field} must be an ISO-8601 timestamp.")
+
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"{field} must be an ISO-8601 timestamp."
+        ) from exc
+
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(
+            f"{field} must include an explicit UTC offset."
+        )
+
+
+def _metadata_fingerprint(metadata: dict) -> str:
+    """Canonical JSON representation used for resume compatibility."""
+    try:
+        return json.dumps(
+            metadata,
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "Metadata must contain only JSON-compatible values."
+        ) from exc
 
 
 # ---------------------------------------------------------------------
@@ -33,17 +181,18 @@ def _execute_trial_worker(
     trial_context: dict[str, Any],
 ) -> dict[str, Any]:
     """
-    Top-level worker function required by multiprocessing spawn.
+    Top-level worker required by multiprocessing spawn.
 
-    The worker executes one trial and returns only serializable data.
-    It never accesses ResultStore.
+    Workers never access ResultStore.
     """
     try:
         result = trial_runner.run(trial_context)
+
         return {
             "success": True,
             "result": result.to_dict(),
         }
+
     except Exception as exc:
         return {
             "success": False,
@@ -60,16 +209,18 @@ def _execute_trial_worker(
 # ---------------------------------------------------------------------
 
 class TrialRunner:
-    """Executes one independent optimization trial."""
+    """Executes one independent optimization Trial."""
 
     def __init__(
         self,
         algorithm_registry: AlgorithmRegistry,
         problem_factory: Callable[
-            [dict[str, Any], EvaluationTracker], OptimizationProblem
+            [dict[str, Any], EvaluationTracker],
+            OptimizationProblem,
         ],
         validator: ResultValidator | None = None,
     ) -> None:
+
         if not isinstance(algorithm_registry, AlgorithmRegistry):
             raise TypeError(
                 "algorithm_registry must be an AlgorithmRegistry instance."
@@ -78,17 +229,26 @@ class TrialRunner:
         if not callable(problem_factory):
             raise TypeError("problem_factory must be callable.")
 
-        if validator is not None and not isinstance(validator, ResultValidator):
-            raise TypeError("validator must be a ResultValidator instance.")
+        if validator is not None and not isinstance(
+            validator, ResultValidator
+        ):
+            raise TypeError(
+                "validator must be a ResultValidator instance."
+            )
 
         self.algorithm_registry = algorithm_registry
         self.problem_factory = problem_factory
         self.validator = validator or ResultValidator()
 
+    # -----------------------------------------------------------------
+    # Context validation
+    # -----------------------------------------------------------------
+
     @staticmethod
     def _validate_context(
         trial_context: dict[str, Any],
     ) -> dict[str, Any]:
+
         if not isinstance(trial_context, dict):
             raise TypeError("trial_context must be a dictionary.")
 
@@ -99,16 +259,18 @@ class TrialRunner:
             "objective_function",
             "problem_data",
         }
-        missing = required.difference(trial_context)
+
+        missing = required - trial_context.keys()
 
         if missing:
             raise ValueError(
-                f"trial_context is missing required fields: {sorted(missing)}"
+                f"trial_context is missing fields: {sorted(missing)}"
             )
 
         identity = trial_context["identity"]
         configuration = trial_context["configuration"]
         budget = trial_context["budget"]
+        problem_data = trial_context["problem_data"]
 
         if not isinstance(identity, dict):
             raise TypeError("identity must be a dictionary.")
@@ -120,106 +282,218 @@ class TrialRunner:
             "problem",
             "seed",
         }
-        missing_identity = required_identity.difference(identity)
 
-        if missing_identity:
-            raise ValueError(
-                f"identity is missing required fields: {sorted(missing_identity)}"
-            )
+        _check_exact_keys(
+            identity,
+            required_identity,
+            "trial_context.identity",
+        )
 
-        for field in ("experiment_id", "trial_id", "algorithm", "problem"):
-            value = identity[field]
-            if not isinstance(value, str) or not value.strip():
+        for field in (
+            "experiment_id",
+            "trial_id",
+            "algorithm",
+            "problem",
+        ):
+            if not _is_non_empty_string(identity[field]):
                 raise ValueError(
                     f"identity['{field}'] must be a non-empty string."
                 )
 
-        seed = identity["seed"]
-        if isinstance(seed, bool) or not isinstance(seed, Integral) or seed < 0:
-            raise ValueError("identity['seed'] must be a non-negative integer.")
+        if not _is_integer(identity["seed"]):
+            raise ValueError(
+                "identity['seed'] must be a non-negative integer."
+            )
 
         if not isinstance(configuration, dict):
             raise TypeError("configuration must be a dictionary.")
 
-        if "dimension" not in configuration or "minmax" not in configuration:
+        if not {
+            "dimension",
+            "minmax",
+            "algorithm_params",
+        }.issubset(configuration):
             raise ValueError(
-                "configuration must contain 'dimension' and 'minmax'."
+                "configuration must contain dimension, minmax "
+                "and algorithm_params."
             )
 
         dimension = configuration["dimension"]
-        if (
-            isinstance(dimension, bool)
-            or not isinstance(dimension, Integral)
-            or dimension < 1
-        ):
-            raise ValueError("configuration['dimension'] must be positive.")
+
+        if not _is_integer(dimension, minimum=1):
+            raise ValueError(
+                "configuration.dimension must be a positive integer."
+            )
 
         if configuration["minmax"] not in ("min", "max"):
-            raise ValueError("configuration['minmax'] must be 'min' or 'max'.")
+            raise ValueError(
+                "configuration.minmax must be 'min' or 'max'."
+            )
+
+        if not isinstance(configuration["algorithm_params"], dict):
+            raise TypeError("algorithm_params must be a dictionary.")
 
         if not isinstance(budget, dict) or "max_fe" not in budget:
-            raise ValueError("budget must contain 'max_fe'.")
+            raise ValueError("budget must contain max_fe.")
 
-        max_fe = budget["max_fe"]
-        if (
-            isinstance(max_fe, bool)
-            or not isinstance(max_fe, Integral)
-            or max_fe < 1
-        ):
-            raise ValueError("budget['max_fe'] must be a positive integer.")
+        if not _is_integer(budget["max_fe"], minimum=1):
+            raise ValueError("budget.max_fe must be a positive integer.")
 
         if not callable(trial_context["objective_function"]):
             raise TypeError("objective_function must be callable.")
 
-        if not isinstance(trial_context["problem_data"], dict):
+        if not isinstance(problem_data, dict):
             raise TypeError("problem_data must be a dictionary.")
+
+        if "bounds" not in problem_data:
+            raise ValueError("problem_data must contain bounds.")
 
         return trial_context
 
-    @staticmethod
-    def _get_mealpy_version() -> str:
-        try:
-            return version("mealpy")
-        except PackageNotFoundError:
-            return "unknown"
+    # -----------------------------------------------------------------
+    # Result helpers
+    # -----------------------------------------------------------------
 
     @staticmethod
     def _extract_internal_fe(
         optimizer: Optimizer | None,
     ) -> tuple[int, bool]:
+
         if optimizer is None:
             return 0, False
 
         candidates = [
             getattr(optimizer, "nfe", None),
-            getattr(getattr(optimizer, "problem", None), "nfe", None),
+            getattr(
+                getattr(optimizer, "problem", None),
+                "nfe",
+                None,
+            ),
         ]
 
         for value in candidates:
-            if (
-                isinstance(value, Integral)
-                and not isinstance(value, bool)
-                and value >= 0
-            ):
+            if _is_integer(value):
                 return int(value), True
 
         return 0, False
 
+    @staticmethod
+    def _build_result(
+        context: dict[str, Any],
+        tracker: EvaluationTracker,
+        *,
+        status: str,
+        start_timestamp: str,
+        end_timestamp: str,
+        runtime: float,
+        internal_fe: int,
+        internal_fe_available: bool,
+        error: dict[str, Any] | None,
+        extra_diagnostics: dict[str, Any] | None = None,
+    ) -> TrialResult:
+
+        identity = context["identity"]
+        configuration = context["configuration"]
+        max_fe = int(context["budget"]["max_fe"])
+
+        best_solution = (
+            tracker.best_solution.tolist()
+            if tracker.best_solution is not None
+            else None
+        )
+
+        diagnostics = {
+            "tracker_best_fitness": tracker.best_fitness,
+            "tracker_fe_count": tracker.fe_count,
+            "mealpy_internal_fe_available": internal_fe_available,
+        }
+
+        if extra_diagnostics:
+            diagnostics.update(extra_diagnostics)
+
+        return TrialResult(
+            identity={
+                "experiment_id": identity["experiment_id"],
+                "trial_id": identity["trial_id"],
+                "seed": int(identity["seed"]),
+            },
+            configuration={
+                "algorithm_name": identity["algorithm"],
+                "problem_name": identity["problem"],
+            },
+            execution={
+                "status": status,
+                "start_timestamp": start_timestamp,
+                "end_timestamp": end_timestamp,
+                "runtime": float(runtime),
+            },
+            optimization={
+                "best_fitness": tracker.best_fitness,
+                "best_solution": best_solution,
+            },
+            budget={
+                "requested_fe": max_fe,
+                "actual_fe": int(tracker.fe_count),
+                "internal_fe": int(internal_fe),
+            },
+            convergence=list(tracker.convergence),
+            environment=_environment_snapshot(),
+            error=error,
+            diagnostics=diagnostics,
+        )
+
+    def make_worker_failure(
+        self,
+        context: dict[str, Any],
+        error: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Create a schema-compliant failed result for worker failures."""
+
+        context = self._validate_context(context)
+
+        tracker = EvaluationTracker(
+            objective_function=context["objective_function"],
+            minmax=context["configuration"]["minmax"],
+        )
+
+        start_timestamp = _utc_now()
+        start_clock = time.perf_counter()
+
+        result = self._build_result(
+            context,
+            tracker,
+            status="failed",
+            start_timestamp=start_timestamp,
+            end_timestamp=_utc_now(),
+            runtime=time.perf_counter() - start_clock,
+            internal_fe=0,
+            internal_fe_available=False,
+            error={
+                "type": error.get("type", "WorkerError"),
+                "message": error.get("message", "Worker execution failed."),
+                "traceback": error.get("traceback", ""),
+                "stage": "initialization",
+            },
+            extra_diagnostics={"worker_failure": True},
+        )
+
+        self.validator.validate_trial(result)
+        return result.to_dict()
+
+    # -----------------------------------------------------------------
+    # Trial execution
+    # -----------------------------------------------------------------
+
     def run(self, trial_context: dict[str, Any]) -> TrialResult:
+
         context = self._validate_context(trial_context)
 
-        identity = dict(context["identity"])
-        configuration = dict(context["configuration"])
-        budget = dict(context["budget"])
+        identity = context["identity"]
+        configuration = context["configuration"]
 
         algorithm_name = identity["algorithm"]
         seed = int(identity["seed"])
-        max_fe = int(budget["max_fe"])
         minmax = configuration["minmax"]
-
-        algorithm_params = configuration.get("algorithm_params", {})
-        if not isinstance(algorithm_params, dict):
-            raise TypeError("algorithm_params must be a dictionary.")
 
         tracker = EvaluationTracker(
             objective_function=context["objective_function"],
@@ -227,10 +501,15 @@ class TrialRunner:
         )
 
         optimizer: Optimizer | None = None
-        start_time = time.perf_counter()
-        error_info: dict[str, str] | None = None
+        error_info = None
+        status = "success"
+        stage = "initialization"
+
+        start_timestamp = _utc_now()
+        start_clock = time.perf_counter()
 
         try:
+            # Problem initialization
             problem = self.problem_factory(context, tracker)
 
             if not isinstance(problem, OptimizationProblem):
@@ -240,70 +519,101 @@ class TrialRunner:
 
             if problem.tracker is not tracker:
                 raise ValueError(
-                    "The problem returned by problem_factory must use "
-                    "the tracker provided by TrialRunner."
+                    "The Problem must use the Tracker supplied by TrialRunner."
                 )
 
+            if problem.dimension != int(configuration["dimension"]):
+                raise ValueError(
+                    "Problem dimension does not match trial configuration."
+                )
+
+            if problem.minmax != minmax:
+                raise ValueError(
+                    "Problem minmax does not match trial configuration."
+                )
+
+            # Optimizer initialization
             optimizer = self.algorithm_registry.create(
                 algorithm_name,
-                **algorithm_params,
+                **configuration["algorithm_params"],
             )
+
+            # Optimization
+            stage = "optimization"
 
             optimizer.solve(
                 problem,
-                termination={"max_fe": max_fe},
+                termination={
+                    "max_fe": int(context["budget"]["max_fe"])
+                },
                 mode="single",
                 seed=seed,
             )
 
+            if tracker.best_fitness is None or tracker.best_solution is None:
+                raise RuntimeError(
+                    "Optimization finished without a valid objective evaluation."
+                )
+
+        except KeyboardInterrupt as exc:
+            status = "interrupted"
+            error_info = _error_payload(exc, stage)
+
         except Exception as exc:
-            error_info = {
-                "type": type(exc).__name__,
-                "message": str(exc),
-                "traceback": traceback.format_exc(),
-            }
+            status = "failed"
+            error_info = _error_payload(exc, stage)
 
-        runtime_seconds = time.perf_counter() - start_time
-        internal_fe, internal_fe_available = self._extract_internal_fe(optimizer)
+        # Finalization
+        try:
+            stage = "finalization"
 
-        best_solution = (
-            tracker.best_solution.tolist()
-            if tracker.best_solution is not None
-            else None
-        )
+            internal_fe, internal_fe_available = (
+                self._extract_internal_fe(optimizer)
+            )
 
-        result = TrialResult(
-            identity=identity,
-            configuration=configuration,
-            execution={
-                "status": "failed" if error_info else "success",
-                "runtime_seconds": float(runtime_seconds),
-            },
-            optimization={
-                "best_fitness": tracker.best_fitness,
-                "best_solution": best_solution,
-            },
-            budget={
-                "requested_fe": max_fe,
-                "actual_fe": tracker.fe_count,
-                "internal_fe": internal_fe,
-            },
-            convergence=list(tracker.convergence),
-            environment={
-                "python_version": platform.python_version(),
-                "python_implementation": platform.python_implementation(),
-                "platform": platform.platform(),
-                "mealpy_version": self._get_mealpy_version(),
-            },
-            error=error_info,
-            diagnostics={
-                "mealpy_internal_fe_available": internal_fe_available,
-                "tracker_best_fitness": tracker.best_fitness,
-                "tracker_fe_count": tracker.fe_count,
-            },
-        )
+            runtime = time.perf_counter() - start_clock
+            end_timestamp = _utc_now()
 
-        self.validator.validate_trial(result)
+            result = self._build_result(
+                context,
+                tracker,
+                status=status,
+                start_timestamp=start_timestamp,
+                end_timestamp=end_timestamp,
+                runtime=runtime,
+                internal_fe=internal_fe,
+                internal_fe_available=internal_fe_available,
+                error=error_info,
+            )
+
+            self.validator.validate_trial(result)
+
+        except Exception as exc:
+            # Do not silently return an invalid TrialResult.
+            if status == "success":
+                error_info = _error_payload(exc, "finalization")
+                status = "failed"
+
+                internal_fe, internal_fe_available = (
+                    self._extract_internal_fe(optimizer)
+                )
+
+                result = self._build_result(
+                    context,
+                    tracker,
+                    status=status,
+                    start_timestamp=start_timestamp,
+                    end_timestamp=_utc_now(),
+                    runtime=time.perf_counter() - start_clock,
+                    internal_fe=internal_fe,
+                    internal_fe_available=internal_fe_available,
+                    error=error_info,
+                )
+
+                self.validator.validate_trial(result)
+            else:
+                raise
+
         return result
 
 
@@ -312,13 +622,30 @@ class TrialRunner:
 # ---------------------------------------------------------------------
 
 class ExperimentRunner:
-    """Manages sequential or process-based execution of one experiment."""
+    """
+    Manages one Experiment.
+
+    Storage is accessed only through the public ResultStore API.
+    """
+
+    METADATA_KEYS = {
+        "schema_version",
+        "experiment",
+        "algorithm",
+        "problem",
+        "budget",
+        "trials",
+        "execution",
+        "reproducibility",
+        "environment",
+    }
 
     def __init__(
         self,
         trial_runner: TrialRunner,
         result_store: ResultStore,
     ) -> None:
+
         if not isinstance(trial_runner, TrialRunner):
             raise TypeError("trial_runner must be a TrialRunner instance.")
 
@@ -329,25 +656,30 @@ class ExperimentRunner:
         self.result_store = result_store
         self.validator = ResultValidator()
 
-    @staticmethod
-    def _validate_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    # -----------------------------------------------------------------
+    # Strict Metadata validation
+    # -----------------------------------------------------------------
+
+    @classmethod
+    def _validate_metadata(
+        cls,
+        metadata: dict[str, Any],
+    ) -> dict[str, Any]:
+
         if not isinstance(metadata, dict):
             raise TypeError("metadata must be a dictionary.")
 
-        required_sections = {
-            "experiment",
-            "algorithm",
-            "problem",
-            "budget",
-            "trials",
-            "execution",
-        }
-        missing = required_sections.difference(metadata)
+        _check_exact_keys(
+            metadata,
+            cls.METADATA_KEYS,
+            "metadata",
+        )
 
-        if missing:
-            raise ValueError(
-                f"metadata is missing sections: {sorted(missing)}"
-            )
+        if not isinstance(metadata, dict):
+            raise TypeError("metadata must be a dictionary.")
+        
+        if metadata["schema_version"] != "1.0":
+            raise ValueError("Unsupported metadata schema_version.")
 
         experiment = metadata["experiment"]
         algorithm = metadata["algorithm"]
@@ -355,113 +687,283 @@ class ExperimentRunner:
         budget = metadata["budget"]
         trials = metadata["trials"]
         execution = metadata["execution"]
+        reproducibility = metadata["reproducibility"]
+        environment = metadata["environment"]
 
-        for name, section in (
-            ("experiment", experiment),
-            ("algorithm", algorithm),
-            ("problem", problem),
-            ("budget", budget),
-            ("trials", trials),
-            ("execution", execution),
-        ):
-            if not isinstance(section, dict):
-                raise TypeError(f"metadata['{name}'] must be a dictionary.")
+        _check_exact_keys(
+            experiment,
+            {"id", "name", "description", "campaign_id", "created_at"},
+            "metadata.experiment",
+        )
 
-        for field in ("id", "name"):
-            value = experiment.get(field)
-            if not isinstance(value, str) or not value.strip():
+        _validate_safe_id(experiment["id"], "experiment.id")
+        _validate_safe_id(experiment["campaign_id"], "experiment.campaign_id")
+
+        if not _is_non_empty_string(experiment["name"]):
+            raise ValueError("experiment.name must be a non-empty string.")
+
+        if not isinstance(experiment["description"], str):
+            raise TypeError("experiment.description must be a string.")
+
+        _validate_timestamp(
+            experiment["created_at"],
+            "experiment.created_at",
+        )
+
+        _check_exact_keys(
+            algorithm,
+            {
+                "name",
+                "module",
+                "class",
+                "package",
+                "parameters",
+                "source",
+            },
+            "metadata.algorithm",
+        )
+
+        for field in ("name", "module", "class"):
+            if not _is_non_empty_string(algorithm[field]):
                 raise ValueError(
-                    f"experiment['{field}'] must be a non-empty string."
+                    f"algorithm.{field} must be a non-empty string."
                 )
 
-        ResultStore._validate_experiment_id(experiment["id"])
+        _check_exact_keys(
+            algorithm["package"],
+            {"name", "version"},
+            "metadata.algorithm.package",
+        )
 
-        if "campaign_id" in experiment:
-            campaign_id = experiment["campaign_id"]
-            if campaign_id is not None and (
-                not isinstance(campaign_id, str) or not campaign_id.strip()
-            ):
+        for field in ("name", "version"):
+            if not _is_non_empty_string(algorithm["package"][field]):
                 raise ValueError(
-                    "experiment['campaign_id'] must be a non-empty string or None."
+                    f"algorithm.package.{field} must be a non-empty string."
                 )
 
-        algorithm_name = algorithm.get("name")
-        if not isinstance(algorithm_name, str) or not algorithm_name.strip():
-            raise ValueError("algorithm['name'] must be a non-empty string.")
+        if not isinstance(algorithm["parameters"], dict):
+            raise TypeError("algorithm.parameters must be a dictionary.")
 
-        algorithm_params = algorithm.get("parameters", {})
-        if not isinstance(algorithm_params, dict):
-            raise TypeError("algorithm['parameters'] must be a dictionary.")
+        source = algorithm["source"]
 
-        problem_name = problem.get("name")
-        if not isinstance(problem_name, str) or not problem_name.strip():
-            raise ValueError("problem['name'] must be a non-empty string.")
+        if source is not None:
+            if not isinstance(source, dict):
+                raise TypeError("algorithm.source must be a dictionary or None.")
 
-        dimension = problem.get("dimension")
-        if (
-            isinstance(dimension, bool)
-            or not isinstance(dimension, Integral)
-            or dimension < 1
-        ):
-            raise ValueError("problem['dimension'] must be a positive integer.")
+            allowed_source_keys = {
+                "type",
+                "repository",
+                "commit",
+                "version",
+            }
 
-        if problem.get("minmax") not in ("min", "max"):
-            raise ValueError("problem['minmax'] must be 'min' or 'max'.")
+            unknown = source.keys() - allowed_source_keys
 
-        if "bounds" not in problem:
-            raise ValueError("problem must contain 'bounds'.")
+            if unknown:
+                raise ValueError(
+                    f"algorithm.source contains unknown fields: {sorted(unknown)}"
+                )
 
-        bounds = problem["bounds"]
-        if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
-            raise ValueError("problem['bounds'] must contain lower and upper bounds.")
+            for key, value in source.items():
+                if value is not None and not _is_non_empty_string(value):
+                    raise ValueError(
+                        f"algorithm.source.{key} must be a non-empty string or None."
+                    )
 
-        if not isinstance(problem.get("metadata", {}), dict):
-            raise TypeError("problem['metadata'] must be a dictionary.")
+        _check_exact_keys(
+            problem,
+            {
+                "name",
+                "category",
+                "objective",
+                "minmax",
+                "dimension",
+                "bounds",
+                "metadata",
+            },
+            "metadata.problem",
+        )
 
-        max_fe = budget.get("max_fe")
-        if (
-            isinstance(max_fe, bool)
-            or not isinstance(max_fe, Integral)
-            or max_fe < 1
-        ):
-            raise ValueError("budget['max_fe'] must be a positive integer.")
+        for field in ("name", "category", "objective"):
+            if not _is_non_empty_string(problem[field]):
+                raise ValueError(
+                    f"problem.{field} must be a non-empty string."
+                )
 
-        seeds = trials.get("seeds")
-        if not isinstance(seeds, (list, tuple)) or not seeds:
-            raise ValueError("trials['seeds'] must be a non-empty list.")
+        if problem["minmax"] not in ("min", "max"):
+            raise ValueError("problem.minmax must be 'min' or 'max'.")
+
+        if not _is_integer(problem["dimension"], minimum=1):
+            raise ValueError("problem.dimension must be a positive integer.")
+
+        _check_exact_keys(
+            problem["bounds"],
+            {"lower", "upper"},
+            "metadata.problem.bounds",
+        )
+
+        validate_bounds(
+            problem["bounds"]["lower"],
+            problem["bounds"]["upper"],
+            int(problem["dimension"]),
+        )
+
+        if not isinstance(problem["metadata"], dict):
+            raise TypeError("problem.metadata must be a dictionary.")
+
+        _check_exact_keys(
+            budget,
+            {"type", "max_fe", "termination_policy"},
+            "metadata.budget",
+        )
+
+        if budget["type"] != "function_evaluations":
+            raise ValueError(
+                "budget.type must be 'function_evaluations'."
+            )
+
+        if not _is_integer(budget["max_fe"], minimum=1):
+            raise ValueError("budget.max_fe must be a positive integer.")
+
+        if budget["termination_policy"] != "mealpy_native":
+            raise ValueError(
+                "budget.termination_policy must be 'mealpy_native'."
+            )
+
+        _check_exact_keys(
+            trials,
+            {"seeds"},
+            "metadata.trials",
+        )
+
+        seeds = trials["seeds"]
+
+        if not isinstance(seeds, list) or not seeds:
+            raise ValueError("trials.seeds must be a non-empty list.")
 
         normalized_seeds = []
+
         for seed in seeds:
-            if isinstance(seed, bool) or not isinstance(seed, Integral) or seed < 0:
-                raise ValueError("Every trial seed must be a non-negative integer.")
+            if not _is_integer(seed):
+                raise ValueError(
+                    "Every trial seed must be a non-negative integer."
+                )
             normalized_seeds.append(int(seed))
 
-        if len(set(normalized_seeds)) != len(normalized_seeds):
+        if len(normalized_seeds) != len(set(normalized_seeds)):
             raise ValueError("Trial seeds must be unique.")
 
-        mode = execution.get("mode")
-        n_jobs = execution.get("n_jobs")
+        _check_exact_keys(
+            execution,
+            {"mode", "n_jobs", "optimizer_mode"},
+            "metadata.execution",
+        )
 
-        if mode not in ("sequential", "parallel"):
-            raise ValueError("execution['mode'] must be sequential or parallel.")
+        if execution["mode"] not in ("sequential", "parallel"):
+            raise ValueError(
+                "execution.mode must be 'sequential' or 'parallel'."
+            )
 
-        if (
-            isinstance(n_jobs, bool)
-            or not isinstance(n_jobs, Integral)
-            or n_jobs < 1
-        ):
-            raise ValueError("execution['n_jobs'] must be a positive integer.")
+        if not _is_integer(execution["n_jobs"], minimum=1):
+            raise ValueError("execution.n_jobs must be a positive integer.")
 
-        if mode == "sequential" and n_jobs != 1:
+        if execution["mode"] == "sequential" and execution["n_jobs"] != 1:
             raise ValueError("Sequential execution requires n_jobs=1.")
 
-        if mode == "parallel" and n_jobs < 2:
+        if execution["mode"] == "parallel" and execution["n_jobs"] < 2:
             raise ValueError("Parallel execution requires n_jobs>=2.")
 
-        if execution.get("optimizer_mode") != "single":
-            raise ValueError("optimizer_mode must be 'single'.")
+        if execution["optimizer_mode"] != "single":
+            raise ValueError("execution.optimizer_mode must be 'single'.")
 
-        return metadata
+        _check_exact_keys(
+            reproducibility,
+            {
+                "seed_policy",
+                "seed_control",
+                "rng_policy",
+                "verification",
+            },
+            "metadata.reproducibility",
+        )
+
+        expected_reproducibility = {
+            "seed_policy": "per_trial",
+            "seed_control": "mealpy_optimizer",
+            "rng_policy": "algorithm_dependent",
+        }
+
+        for key, expected in expected_reproducibility.items():
+            if reproducibility[key] != expected:
+                raise ValueError(
+                    f"reproducibility.{key} must be {expected!r}."
+                )
+
+        if reproducibility["verification"] not in (
+            "not_verified",
+            "verified",
+        ):
+            raise ValueError(
+                "reproducibility.verification must be "
+                "'not_verified' or 'verified'."
+            )
+
+        _check_exact_keys(
+            environment,
+            {"python", "packages", "system"},
+            "metadata.environment",
+        )
+
+        _check_exact_keys(
+            environment["python"],
+            {"version", "implementation"},
+            "metadata.environment.python",
+        )
+
+        _check_exact_keys(
+            environment["system"],
+            {"os", "platform", "architecture"},
+            "metadata.environment.system",
+        )
+
+        for section_name in ("python", "system"):
+            for key, value in environment[section_name].items():
+                if not _is_non_empty_string(value):
+                    raise ValueError(
+                        f"environment.{section_name}.{key} "
+                        "must be a non-empty string."
+                    )
+
+        packages = environment["packages"]
+
+        if not isinstance(packages, dict) or not packages:
+            raise ValueError(
+                "environment.packages must be a non-empty dictionary."
+            )
+
+        for package_name, package_version in packages.items():
+            if not _is_non_empty_string(package_name):
+                raise ValueError(
+                    "environment package names must be non-empty strings."
+                )
+
+            if not _is_non_empty_string(package_version):
+                raise ValueError(
+                    f"environment.packages[{package_name!r}] "
+                    "must be a non-empty version string."
+                )
+
+        # Validate JSON compatibility without modifying the input.
+        _metadata_fingerprint(metadata)
+
+        normalized = deepcopy(metadata)
+        normalized["trials"]["seeds"] = normalized_seeds
+
+        return normalized
+
+    # -----------------------------------------------------------------
+    # Trial context
+    # -----------------------------------------------------------------
 
     @staticmethod
     def _build_trial_context(
@@ -469,9 +971,11 @@ class ExperimentRunner:
         seed: int,
         objective_function: Callable,
     ) -> dict[str, Any]:
+
         experiment = metadata["experiment"]
         algorithm = metadata["algorithm"]
         problem = metadata["problem"]
+        bounds = problem["bounds"]
 
         return {
             "identity": {
@@ -479,79 +983,224 @@ class ExperimentRunner:
                 "trial_id": f"trial_{seed}",
                 "algorithm": algorithm["name"],
                 "problem": problem["name"],
-                "seed": seed,
+                "seed": int(seed),
             },
             "configuration": {
                 "dimension": int(problem["dimension"]),
                 "minmax": problem["minmax"],
-                "algorithm_params": dict(algorithm.get("parameters", {})),
+                "algorithm_params": deepcopy(
+                    algorithm["parameters"]
+                ),
             },
             "budget": {
                 "max_fe": int(metadata["budget"]["max_fe"]),
             },
             "objective_function": objective_function,
             "problem_data": {
-                "bounds": problem["bounds"],
-                "metadata": dict(problem.get("metadata", {})),
+                "bounds": (
+                    bounds["lower"],
+                    bounds["upper"],
+                ),
+                "metadata": deepcopy(problem["metadata"]),
             },
         }
 
-    @staticmethod
-    def _trial_status(result: dict[str, Any]) -> str:
-        return result["execution"]["status"]
+    # -----------------------------------------------------------------
+    # Preflight
+    # -----------------------------------------------------------------
+
+    def _preflight(
+        self,
+        metadata: dict[str, Any],
+        objective_function: Callable,
+    ) -> None:
+
+        algorithm_config = metadata["algorithm"]
+        algorithm_name = algorithm_config["name"]
+
+        algorithm_class = self.trial_runner.algorithm_registry.get(
+            algorithm_name
+        )
+
+        if algorithm_class.__module__ != algorithm_config["module"]:
+            raise ValueError(
+                "Registered algorithm module does not match metadata."
+            )
+
+        if algorithm_class.__name__ != algorithm_config["class"]:
+            raise ValueError(
+                "Registered algorithm class does not match metadata."
+            )
+
+        package_name = algorithm_config["package"]["name"]
+        expected_version = algorithm_config["package"]["version"]
+
+        installed_version = _package_version(package_name)
+
+        if installed_version == "unknown":
+            raise ValueError(
+                f"Required algorithm package {package_name!r} is not installed."
+            )
+
+        if installed_version != expected_version:
+            raise ValueError(
+                f"Package version mismatch for {package_name!r}: "
+                f"metadata={expected_version!r}, "
+                f"installed={installed_version!r}."
+            )
+
+        # Constructor validation and a disposable Optimizer instance.
+        self.trial_runner.algorithm_registry.preflight(
+            algorithm_name,
+            algorithm_config["parameters"],
+        )
+
+        # Validate Problem Factory without evaluating the objective.
+        first_seed = metadata["trials"]["seeds"][0]
+
+        context = self._build_trial_context(
+            metadata,
+            first_seed,
+            objective_function,
+        )
+
+        tracker = EvaluationTracker(
+            objective_function=objective_function,
+            minmax=metadata["problem"]["minmax"],
+        )
+
+        problem = self.trial_runner.problem_factory(
+            context,
+            tracker,
+        )
+
+        if not isinstance(problem, OptimizationProblem):
+            raise TypeError(
+                "Problem Factory preflight must return OptimizationProblem."
+            )
+
+        if problem.tracker is not tracker:
+            raise ValueError(
+                "Problem Factory preflight must use the supplied Tracker."
+            )
+
+        if problem.dimension != metadata["problem"]["dimension"]:
+            raise ValueError(
+                "Problem Factory dimension does not match metadata."
+            )
+
+        if problem.minmax != metadata["problem"]["minmax"]:
+            raise ValueError(
+                "Problem Factory minmax does not match metadata."
+            )
+
+        if problem.name != metadata["problem"]["name"]:
+            raise ValueError(
+                "Problem Factory name does not match metadata."
+            )
+
+        if metadata["execution"]["mode"] == "parallel":
+            try:
+                pickle.dumps(
+                    (self.trial_runner, objective_function)
+                )
+            except Exception as exc:
+                raise TypeError(
+                    "Parallel execution requires a picklable "
+                    "TrialRunner and objective_function. "
+                    "Define functions at module level."
+                ) from exc
+
+    # -----------------------------------------------------------------
+    # ExperimentResult creation
+    # -----------------------------------------------------------------
 
     @staticmethod
-    def _build_counts(
+    def _build_summary(
         results: list[dict[str, Any]],
-        total: int,
+        total_trials: int,
     ) -> dict[str, int]:
+
         counts = {
-            "total": total,
-            "success": 0,
-            "failed": 0,
-            "cancelled": 0,
-            "interrupted": 0,
+            "total_trials": int(total_trials),
+            "finished_trials": len(results),
+            "successful_trials": 0,
+            "failed_trials": 0,
+            "cancelled_trials": 0,
+            "interrupted_trials": 0,
         }
 
         for result in results:
-            status = ExperimentRunner._trial_status(result)
-            if status not in counts or status == "total":
-                raise ValueError(f"Unsupported trial status: {status}")
-            counts[status] += 1
+            status = result["execution"]["status"]
+
+            field = {
+                "success": "successful_trials",
+                "failed": "failed_trials",
+                "cancelled": "cancelled_trials",
+                "interrupted": "interrupted_trials",
+            }.get(status)
+
+            if field is None:
+                raise ValueError(
+                    f"Unsupported Trial status: {status!r}."
+                )
+
+            counts[field] += 1
 
         return counts
 
-    def _make_experiment_result(
-        self,
-        experiment_id: str,
-        algorithm_name: str,
-        status: str,
+    @staticmethod
+    def _build_trial_references(
         results: list[dict[str, Any]],
-        total_trials: int,
-        start_time: float,
-    ) -> ExperimentResult:
-        ordered_results = sorted(
+    ) -> list[dict[str, Any]]:
+
+        ordered = sorted(
             results,
             key=lambda item: int(item["identity"]["seed"]),
         )
 
-        trial_files = [
-            f"trials/trial_{item['identity']['seed']}.json"
-            for item in ordered_results
+        return [
+            {
+                "trial_id": item["identity"]["trial_id"],
+                "seed": int(item["identity"]["seed"]),
+                "status": item["execution"]["status"],
+                "result_file": (
+                    f"trials/trial_{item['identity']['seed']}.json"
+                ),
+            }
+            for item in ordered
         ]
 
+    def _make_experiment_result(
+        self,
+        metadata: dict[str, Any],
+        status: str,
+        results: list[dict[str, Any]],
+        start_timestamp: str,
+        start_clock: float,
+    ) -> ExperimentResult:
+
         return ExperimentResult(
-            identity={
-                "experiment_id": experiment_id,
-                "algorithm": algorithm_name,
-            },
+            experiment_id=metadata["experiment"]["id"],
             status=status,
-            counts=self._build_counts(ordered_results, total_trials),
+            execution_summary=self._build_summary(
+                results,
+                len(metadata["trials"]["seeds"]),
+            ),
             timing={
-                "runtime_seconds": float(time.perf_counter() - start_time),
+                "start_timestamp": start_timestamp,
+                "end_timestamp": _utc_now(),
+                "runtime": float(time.perf_counter() - start_clock),
             },
-            trial_files=trial_files,
+            trial_results=self._build_trial_references(results),
+            artifacts={
+                "trial_directory": "trials",
+            },
         )
+
+    # -----------------------------------------------------------------
+    # Existing Trial compatibility
+    # -----------------------------------------------------------------
 
     @staticmethod
     def _check_existing_trial(
@@ -559,105 +1208,75 @@ class ExperimentRunner:
         metadata: dict[str, Any],
         seed: int,
     ) -> None:
+
         identity = result["identity"]
-        experiment = metadata["experiment"]
-        algorithm = metadata["algorithm"]
-        problem = metadata["problem"]
-
-        expected = {
-            "experiment_id": experiment["id"],
-            "seed": seed,
-            "algorithm": algorithm["name"],
-            "problem": problem["name"],
-        }
-
-        for key, expected_value in expected.items():
-            if identity.get(key) != expected_value:
-                raise ValueError(
-                    f"Existing trial has incompatible identity field '{key}'."
-                )
-
         configuration = result["configuration"]
 
-        if configuration.get("dimension") != problem["dimension"]:
-            raise ValueError("Existing trial has an incompatible dimension.")
+        expected = {
+            "experiment_id": metadata["experiment"]["id"],
+            "trial_id": f"trial_{seed}",
+            "seed": seed,
+        }
 
-        if configuration.get("minmax") != problem["minmax"]:
-            raise ValueError("Existing trial has an incompatible minmax setting.")
+        for key, value in expected.items():
+            if identity.get(key) != value:
+                raise ValueError(
+                    f"Existing Trial has incompatible identity field {key!r}."
+                )
 
-        if configuration.get("algorithm_params", {}) != algorithm.get(
-            "parameters", {}
+        if configuration["algorithm_name"] != metadata["algorithm"]["name"]:
+            raise ValueError(
+                "Existing Trial has an incompatible algorithm."
+            )
+
+        if configuration["problem_name"] != metadata["problem"]["name"]:
+            raise ValueError(
+                "Existing Trial has an incompatible problem."
+            )
+
+        if (
+            result["budget"]["requested_fe"]
+            != metadata["budget"]["max_fe"]
         ):
-            raise ValueError("Existing trial has incompatible algorithm parameters.")
+            raise ValueError(
+                "Existing Trial has an incompatible FE budget."
+            )
 
-        if result["budget"]["requested_fe"] != metadata["budget"]["max_fe"]:
-            raise ValueError("Existing trial has an incompatible FE budget.")
+    # -----------------------------------------------------------------
+    # Sequential / Parallel unified execution
+    # -----------------------------------------------------------------
 
-    def _make_worker_failure(
-        self,
-        context: dict[str, Any],
-        error: dict[str, str],
-    ) -> dict[str, Any]:
-        """
-        Convert a process/worker-level failure into a valid failed TrialResult.
-        """
-        identity = dict(context["identity"])
-        configuration = dict(context["configuration"])
-        max_fe = int(context["budget"]["max_fe"])
 
-        result = TrialResult(
-            identity=identity,
-            configuration=configuration,
-            execution={
-                "status": "failed",
-                "runtime_seconds": 0.0,
-            },
-            optimization={
-                "best_fitness": None,
-                "best_solution": None,
-            },
-            budget={
-                "requested_fe": max_fe,
-                "actual_fe": 0,
-                "internal_fe": 0,
-            },
-            convergence=[],
-            environment={
-                "python_version": platform.python_version(),
-                "python_implementation": platform.python_implementation(),
-                "platform": platform.platform(),
-                "mealpy_version": TrialRunner._get_mealpy_version(),
-            },
-            error=error,
-            diagnostics={
-                "worker_failure": True,
-                "mealpy_internal_fe_available": False,
-                "tracker_best_fitness": None,
-                "tracker_fe_count": 0,
-            },
-        )
-
-        self.validator.validate_trial(result)
-        return result.to_dict()
-
-    def _run_sequential(
+    def _iter_results(
         self,
         contexts: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        results = []
-
-        for context in contexts:
-            result = self.trial_runner.run(context)
-            results.append(result.to_dict())
-
-        return results
-
-    def _run_parallel(
-        self,
-        contexts: list[dict[str, Any]],
+        mode: str,
         n_jobs: int,
-    ) -> list[dict[str, Any]]:
-        results_by_seed: dict[int, dict[str, Any]] = {}
+    ):
+        """Yield Trial dictionaries from either execution mode."""
+
+        if mode == "sequential":
+            for context in contexts:
+                try:
+                    result = self.trial_runner.run(context)
+                    trial_result = result.to_dict()
+
+                except Exception as exc:
+                    trial_result = self.trial_runner.make_worker_failure(
+                        context,
+                        {
+                            "type": type(exc).__name__,
+                            "message": str(exc),
+                            "traceback": traceback.format_exc(),
+                        },
+                    )
+
+                yield trial_result
+
+                if trial_result["execution"]["status"] == "interrupted":
+                    break
+
+            return
 
         with ProcessPoolExecutor(max_workers=n_jobs) as executor:
             future_to_context = {
@@ -671,22 +1290,21 @@ class ExperimentRunner:
 
             for future in as_completed(future_to_context):
                 context = future_to_context[future]
-                seed = int(context["identity"]["seed"])
 
                 try:
-                    worker_response = future.result()
+                    response = future.result()
 
-                    if worker_response.get("success") is True:
-                        trial_result = worker_response["result"]
+                    if response.get("success") is True:
+                        trial_result = response["result"]
                         self.validator.validate_trial(trial_result)
                     else:
-                        trial_result = self._make_worker_failure(
+                        trial_result = self.trial_runner.make_worker_failure(
                             context,
-                            worker_response["error"],
+                            response["error"],
                         )
 
                 except Exception as exc:
-                    trial_result = self._make_worker_failure(
+                    trial_result = self.trial_runner.make_worker_failure(
                         context,
                         {
                             "type": type(exc).__name__,
@@ -695,12 +1313,97 @@ class ExperimentRunner:
                         },
                     )
 
-                results_by_seed[seed] = trial_result
+                yield trial_result
 
-        return [
-            results_by_seed[seed]
-            for seed in sorted(results_by_seed)
-        ]
+
+    # -----------------------------------------------------------------
+    # Persistence helpers
+    # -----------------------------------------------------------------
+
+    def _save_experiment_snapshot(
+        self,
+        metadata: dict[str, Any],
+        status: str,
+        results: list[dict[str, Any]],
+        start_timestamp: str,
+        start_clock: float,
+    ) -> ExperimentResult:
+
+        result = self._make_experiment_result(
+            metadata=metadata,
+            status=status,
+            results=results,
+            start_timestamp=start_timestamp,
+            start_clock=start_clock,
+        )
+
+        self.validator.validate_experiment(result)
+
+        self.result_store.save_experiment_result(
+            result,
+            campaign_id=metadata["experiment"]["campaign_id"],
+            overwrite=True,
+        )
+
+        return result
+
+    def _load_existing_trials(
+        self,
+        metadata: dict[str, Any],
+    ) -> tuple[dict[int, dict[str, Any]], set[int]]:
+
+        campaign_id = metadata["experiment"]["campaign_id"]
+        experiment_id = metadata["experiment"]["id"]
+        expected_seeds = set(metadata["trials"]["seeds"])
+
+        inspection = self.result_store.inspect_experiment(
+            campaign_id,
+            experiment_id,
+        )
+
+        if inspection["extra_trial_files"]:
+            raise ValueError(
+                "Unexpected files found in trials directory: "
+                f"{inspection['extra_trial_files']}"
+            )
+
+        if inspection["temporary_files"]:
+            raise ValueError(
+                "Temporary files found in trials directory: "
+                f"{inspection['temporary_files']}"
+            )
+
+        loaded: dict[int, dict[str, Any]] = {}
+
+        for trial in self.result_store.load_trials(
+            campaign_id,
+            experiment_id,
+        ):
+            seed = int(trial["identity"]["seed"])
+
+            if seed not in expected_seeds:
+                raise ValueError(
+                    f"Unexpected existing Trial seed: {seed}."
+                )
+
+            self._check_existing_trial(
+                trial,
+                metadata,
+                seed,
+            )
+
+            if seed in loaded:
+                raise ValueError(
+                    f"Duplicate existing Trial for seed {seed}."
+                )
+
+            loaded[seed] = trial
+
+        return loaded, set(loaded)
+
+    # -----------------------------------------------------------------
+    # Main Experiment lifecycle
+    # -----------------------------------------------------------------
 
     def run(
         self,
@@ -710,6 +1413,7 @@ class ExperimentRunner:
         resume: bool = False,
         retry_failed: bool = False,
     ) -> ExperimentResult:
+
         metadata = self._validate_metadata(metadata)
 
         if not callable(objective_function):
@@ -721,147 +1425,186 @@ class ExperimentRunner:
         if not isinstance(retry_failed, bool):
             raise TypeError("retry_failed must be a boolean.")
 
-        experiment_id = metadata["experiment"]["id"]
-        algorithm_name = metadata["algorithm"]["name"]
-        seeds = [int(seed) for seed in metadata["trials"]["seeds"]]
+        experiment = metadata["experiment"]
+        campaign_id = experiment["campaign_id"]
+        experiment_id = experiment["id"]
 
-        execution = metadata["execution"]
-        mode = execution["mode"]
-        n_jobs = int(execution["n_jobs"])
+        # All configuration and runtime preflight checks happen
+        # before creating Experiment artifacts.
+        self._preflight(metadata, objective_function)
 
-        # Validate spawn/pickle compatibility before creating experiment files.
-        if mode == "parallel":
-            try:
-                pickle.dumps((self.trial_runner, objective_function))
-            except Exception as exc:
-                raise TypeError(
-                    "Parallel execution requires a picklable TrialRunner "
-                    "and objective_function. Define functions at module level."
-                ) from exc
+        inspection = self.result_store.inspect_experiment(
+            campaign_id,
+            experiment_id,
+        )
 
-        start_time = time.perf_counter()
-        results_by_seed: dict[int, dict[str, Any]] = {}
+        metadata_exists = inspection["metadata_exists"]
+        has_other_artifacts = (
+            inspection["experiment_result_exists"]
+            or inspection["trial_directory_exists"]
+            and bool(
+                inspection["trial_files"]
+                or inspection["extra_trial_files"]
+                or inspection["temporary_files"]
+            )
+        )
 
+        if metadata_exists:
+            if not resume:
+                raise FileExistsError(
+                    "Experiment already exists. Use resume=True "
+                    "to continue it."
+                )
+
+            stored_metadata = self.result_store.load_metadata(
+                campaign_id,
+                experiment_id,
+            )
+
+            if (
+                _metadata_fingerprint(stored_metadata)
+                != _metadata_fingerprint(metadata)
+            ):
+                raise ValueError(
+                    "Cannot resume: supplied Metadata differs from "
+                    "the immutable stored Experiment configuration."
+                )
+
+        else:
+            if has_other_artifacts:
+                raise ValueError(
+                    "Experiment artifacts exist without experiment.json. "
+                    "Manual inspection or recovery is required."
+                )
+
+            self.result_store.save_metadata(
+                metadata,
+                overwrite=False,
+            )
+
+        existing_results: dict[int, dict[str, Any]] = {}
         existing_seeds: set[int] = set()
 
         if resume:
-            existing_files = self.result_store.list_trial_files(experiment_id)
-            existing_seeds = {
-                int(path.stem.removeprefix("trial_"))
-                for path in existing_files
-            }
+            existing_results, existing_seeds = (
+                self._load_existing_trials(metadata)
+            )
 
-        initial_result = self._make_experiment_result(
-            experiment_id=experiment_id,
-            algorithm_name=algorithm_name,
-            status="running",
-            results=[],
-            total_trials=len(seeds),
-            start_time=start_time,
-        )
-        self.result_store.save_experiment(
-            initial_result,
-            overwrite=resume,
-        )
+        results_by_seed = dict(existing_results)
 
         pending_contexts = []
 
-        # Reuse completed trials and prepare only trials that need execution.
-        for seed in seeds:
-            if resume and seed in existing_seeds:
-                existing = self.result_store.load_trial(experiment_id, seed)
-                self._check_existing_trial(existing, metadata, seed)
+        for seed in metadata["trials"]["seeds"]:
+            existing = existing_results.get(seed)
 
-                old_status = self._trial_status(existing)
-                should_retry = old_status != "success" and retry_failed
+            if existing is not None:
+                old_status = existing["execution"]["status"]
+
+                should_retry = (
+                    old_status != "success"
+                    and retry_failed
+                )
 
                 if not should_retry:
-                    results_by_seed[seed] = existing
                     continue
 
             pending_contexts.append(
                 self._build_trial_context(
-                    metadata=metadata,
-                    seed=seed,
-                    objective_function=objective_function,
+                    metadata,
+                    seed,
+                    objective_function,
                 )
             )
 
-        def persist_result(trial_result: dict[str, Any]) -> None:
-            seed = int(trial_result["identity"]["seed"])
+        start_timestamp = _utc_now()
+        start_clock = time.perf_counter()
 
-            self.result_store.save_trial(
-                trial_result,
-                overwrite=resume and seed in existing_seeds,
-            )
-
-            results_by_seed[seed] = trial_result
-
-            current = self._make_experiment_result(
-                experiment_id=experiment_id,
-                algorithm_name=algorithm_name,
-                status="running",
-                results=list(results_by_seed.values()),
-                total_trials=len(seeds),
-                start_time=start_time,
-            )
-            self.result_store.save_experiment(current, overwrite=True)
-
-        if mode == "sequential":
-            for context in pending_contexts:
-                result = self.trial_runner.run(context)
-                persist_result(result.to_dict())
-
-        else:
-            # Results are returned in seed order, but persisted as each
-            # completed future is received to avoid holding all results.
-            with ProcessPoolExecutor(max_workers=n_jobs) as executor:
-                future_to_context = {
-                    executor.submit(
-                        _execute_trial_worker,
-                        self.trial_runner,
-                        context,
-                    ): context
-                    for context in pending_contexts
-                }
-
-                for future in as_completed(future_to_context):
-                    context = future_to_context[future]
-
-                    try:
-                        response = future.result()
-
-                        if response.get("success") is True:
-                            trial_result = response["result"]
-                            self.validator.validate_trial(trial_result)
-                        else:
-                            trial_result = self._make_worker_failure(
-                                context,
-                                response["error"],
-                            )
-
-                    except Exception as exc:
-                        trial_result = self._make_worker_failure(
-                            context,
-                            {
-                                "type": type(exc).__name__,
-                                "message": str(exc),
-                                "traceback": traceback.format_exc(),
-                            },
-                        )
-
-                    persist_result(trial_result)
-
-        final_result = self._make_experiment_result(
-            experiment_id=experiment_id,
-            algorithm_name=algorithm_name,
-            status="completed",
-            results=list(results_by_seed.values()),
-            total_trials=len(seeds),
-            start_time=start_time,
+        # Persist the initial running state before starting any Trial.
+        self._save_experiment_snapshot(
+            metadata,
+            "running",
+            list(results_by_seed.values()),
+            start_timestamp,
+            start_clock,
         )
 
-        self.validator.validate_experiment(final_result)
-        self.result_store.save_experiment(final_result, overwrite=True)
+        mode = metadata["execution"]["mode"]
+        n_jobs = int(metadata["execution"]["n_jobs"])
+
+        final_status = "completed"
+
+        try:
+            for trial_result in self._iter_results(
+                pending_contexts,
+                mode,
+                n_jobs,
+            ):
+                self.validator.validate_trial(trial_result)
+
+                seed = int(trial_result["identity"]["seed"])
+
+                self.result_store.save_trial(
+                    trial_result,
+                    campaign_id=campaign_id,
+                    overwrite=seed in existing_seeds,
+                )
+
+                results_by_seed[seed] = trial_result
+
+                existing_seeds.add(seed)
+
+                if trial_result["execution"]["status"] == "interrupted":
+                    final_status = "interrupted"
+
+                snapshot_status = (
+                    "interrupted"
+                    if final_status == "interrupted"
+                    else "running"
+                )
+
+                self._save_experiment_snapshot(
+                    metadata,
+                    snapshot_status,
+                    list(results_by_seed.values()),
+                    start_timestamp,
+                    start_clock,
+                )
+
+                if final_status == "interrupted":
+                    break
+
+        except KeyboardInterrupt:
+            final_status = "interrupted"
+
+        except Exception:
+            final_status = "failed"
+
+            # Preserve the latest known state before propagating
+            # an orchestration or storage exception.
+            try:
+                self._save_experiment_snapshot(
+                    metadata,
+                    final_status,
+                    list(results_by_seed.values()),
+                    start_timestamp,
+                    start_clock,
+                )
+            except Exception:
+                pass
+
+            raise
+
+        # A completed Experiment must account for every configured Trial.
+        if final_status == "completed":
+            if len(results_by_seed) != len(metadata["trials"]["seeds"]):
+                final_status = "interrupted"
+
+        final_result = self._save_experiment_snapshot(
+            metadata,
+            final_status,
+            list(results_by_seed.values()),
+            start_timestamp,
+            start_clock,
+        )
 
         return final_result
