@@ -1,0 +1,1898 @@
+بهزاد، من مبنا را صرفاً به قراردادهایی که تا اینجا نوشته‌ایم محدود نمی‌کنم؛ مخزن واقعی [FS-MHA-2026](https://github.com/iamBehzad/FS_MHA_2026?utm_source=chatgpt.com) را هم بررسی کردم، به‌ویژه `main.py`، `MyProblem.py`، `Evaluator.py`، `Config.py` و `analyze_existing_run.py`.
+
+برداشت من از معماری موفق FS-MHA این است که باید این ویژگی‌ها حفظ شوند:
+
+- اجرای مستقل و تکرارشونده الگوریتم‌ها روی مسائل مختلف؛
+- ثبت جداگانه نتیجه هر Trial و تاریخچه همگرایی؛
+- امکان تحلیل مجدد نتایج ذخیره‌شده، بدون اجرای دوباره الگوریتم؛
+- بررسی کامل بودن نتایج پیش از تحلیل؛
+- تحلیل آماری مقایسه‌ای، نمودارهای همگرایی، رتبه‌بندی، تحلیل زمان اجرا و خروجی Excel؛
+- جداسازی منطق تابع هدف، الگوریتم و ارزیابی.
+
+اما چند محدودیت FS-MHA را در چارچوب جدید تکرار نمی‌کنیم: وابستگی به Feature Selection، ساختارهای اختصاصی دیتاست و دسته‌بند، اتکای اجرای چندگانه به `Mealpy Multitask` و وابستگی تحلیل به فایل‌های پراکنده و قالب‌های خاص هر الگوریتم.
+
+**تصمیم معماری مهم:** در چارچوب جدید، یک Experiment شامل یک Algorithm Configuration، یک Problem Configuration و مجموعه‌ای از Seedها خواهد بود. مقایسه چند الگوریتم روی چند مسئله از طریق مجموعه‌ای از Experimentهای مستقل با یک `campaign_id` و پروتکل مشترک انجام می‌شود. این طراحی، استقلال Trialها و قابلیت مقایسه را بهتر حفظ می‌کند و از تبدیل Runner به یک سیستم پیچیده چندبعدی جلوگیری می‌کند.
+
+حالا قراردادها را یکپارچه و بدون نیاز به تأییدهای مرحله‌ای تثبیت می‌کنم.
+
+# **سند یکپارچه معماری و قراردادهای MHA Framework**
+
+**MHA Framework**
+
+Architecture Frozen
+
+# **Version 1.0**
+
+تاریخ تثبیت: ۲۸ نوامبر ۲۰۲۶
+
+چارچوب عمومی و توسعه‌پذیر برای اجرای آزمایش‌های الگوریتم‌های فراابتکاری، Benchmark، مسائل مهندسی و Hyperparameter Optimization
+
+این سند مرجع اصلی طراحی و پیاده‌سازی Repository جدید خواهد بود. تصمیم‌های آن را بدون نیاز به تأیید مرحله‌ای تو تثبیت می‌کنم.
+
+یک تفکیک ضروری: **Frozen بودن قراردادها به معنی مشخص‌شدن رفتار مورد انتظار است، نه اینکه تمام جزئیات فنی قبلاً پیاده‌سازی یا آزمایش شده باشند.** مواردی که نیاز به آزمون عملی دارند در نقشه پیاده‌سازی مشخص خواهند شد.
+
+# **۱. فلسفه و اهداف معماری**
+
+## **۱.۱. هدف اصلی**
+
+ساخت یک چارچوب عمومی برای آزمایش و مقایسه الگوریتم‌های فراابتکاری که با تغییر الگوریتم، Problem یا نوع آزمایش، نیازی به تغییر هسته چارچوب نداشته باشد.
+
+سه ویژگی اصلی:
+
+1. استقلال الگوریتم‌ها از محیط آزمایش و مدیریت اجرا.
+2. جداسازی اجرای آزمایش از ذخیره‌سازی و تحلیل نتایج.
+3. قابلیت بازتولید و تحلیل مجدد نتایج، بدون اجرای دوباره الگوریتم.
+
+## **۱.۲. اصول غیرقابل‌مذاکره**
+
+- الگوریتم مسئول منطق بهینه‌سازی است.
+- Problem مسئول تعریف مسئله و تابع هدف است.
+- EvaluationTracker مسئول شمارش FE و ثبت بهترین جواب است.
+- Runner مسئول مدیریت اجرای آزمایش است.
+- Storage مسئول ذخیره‌سازی استاندارد است.
+- Analysis مسئول تحلیل نتایج ذخیره‌شده است.
+- Benchmark و HPO محیط‌های مستقل مصرف‌کننده هسته هستند.
+- الگوریتم‌های آماده Mealpy بدون کپی یا بازنویسی استفاده می‌شوند.
+- الگوریتم‌های پژوهشی با ارث‌بری از `mealpy.Optimizer` اضافه می‌شوند.
+- هیچ منطق اختصاصی Feature Selection، Classification یا HPO نباید وارد هسته عمومی شود.
+
+## **۱.۳. رابطه با FS-MHA-2026**
+
+از FS-MHA این قابلیت‌ها را حفظ می‌کنیم:
+
+| قابلیت                         | تصمیم       |
+| ------------------------------ | ----------- |
+| اجرای چند الگوریتم             | حفظ         |
+| اجرای مستقل چند Trial          | حفظ         |
+| اجرای چند مسئله                | حفظ         |
+| ذخیره Fitness                  | حفظ         |
+| ذخیره Convergence              | حفظ         |
+| تحلیل زمان اجرا                | حفظ         |
+| تحلیل آماری                    | حفظ و توسعه |
+| Friedman و Wilcoxon            | حفظ         |
+| Nemenyi و CD Diagram           | حفظ         |
+| نمودارهای مقایسه‌ای            | حفظ         |
+| گزارش Excel                    | حفظ         |
+| تحلیل مجدد نتایج قبلی          | حفظ         |
+| ثبت کامل جزئیات اجرا           | توسعه       |
+| استقلال الگوریتم از Runner     | بازطراحی    |
+| پشتیبانی عمومی Benchmark و HPO | توسعه       |
+
+مخزن قدیمی فقط مرجع طراحی است و تغییر نخواهد کرد.
+
+# **۲. ساختار مفهومی آزمایش‌ها**
+
+این تصمیم یکی از مهم‌ترین تصمیم‌های معماری است.
+
+## **۲.۱. تعریف Experiment**
+
+هر Experiment شامل موارد زیر است:
+
+- یک الگوریتم و تنظیمات آن
+- یک مسئله و تنظیمات آن
+- یک بودجه محاسباتی
+- مجموعه‌ای از Seedها
+- تنظیمات اجرای ترتیبی یا موازی
+
+مثلاً:
+
+```
+Experiment 1:
+    Algorithm = OriginalDE
+    Problem = Sphere_10D
+    Seeds = [42, 123, 456, 789]
+
+Experiment 2:
+    Algorithm = OriginalPSO
+    Problem = Sphere_10D
+    Seeds = [42, 123, 456, 789]
+
+Experiment 3:
+    Algorithm = OriginalDE
+    Problem = Rastrigin_10D
+    Seeds = [42, 123, 456, 789]
+```
+
+هر Experiment مستقل اجرا و ذخیره می‌شود.
+
+## **۲.۲. تعریف Campaign**
+
+برای مقایسه چند Experiment، مفهوم `Campaign` را در سطح سازمان‌دهی آزمایش‌ها در نظر می‌گیریم.
+
+Campaign مجموعه‌ای از Experimentهای مرتبط است که از یک پروتکل مقایسه مشترک پیروی می‌کنند.
+
+مثلاً:
+
+```
+Campaign: CEC2022_10D_Comparison
+
+    OriginalDE:
+        Sphere_10D
+        Rastrigin_10D
+        Ackley_10D
+
+    OriginalPSO:
+        Sphere_10D
+        Rastrigin_10D
+        Ackley_10D
+
+    JADE:
+        Sphere_10D
+        Rastrigin_10D
+        Ackley_10D
+```
+
+هر ترکیب الگوریتم و مسئله یک Experiment مستقل خواهد بود.
+
+این طراحی مزیت مهمی دارد: اجرای مجدد یک الگوریتم یا اضافه‌کردن الگوریتم جدید، نتایج Experimentهای قبلی را تغییر نمی‌دهد.
+
+در نسخه اول Campaign یک شناسه مشترک (`campaign_id`) است؛ نیازی به ساخت یک موتور پیچیده مستقل برای مدیریت Campaign نداریم.
+
+# **۳. فناوری و وابستگی‌های اصلی**
+
+## **۳.۱. فناوری پایه**
+
+| مؤلفه                | انتخاب                                       |
+| -------------------- | -------------------------------------------- |
+| زبان                 | Python 3.11                                  |
+| Optimization Engine  | Mealpy 3.0.3                                 |
+| Numerical Computing  | NumPy                                        |
+| Scientific Computing | SciPy                                        |
+| Data Analysis        | Pandas                                       |
+| Statistical Analysis | SciPy و در صورت نیاز کتابخانه‌های آماری مکمل |
+| Visualization        | Matplotlib                                   |
+| Excel                | OpenPyXL                                     |
+| Serialization        | JSON                                         |
+| Parallel Execution   | ProcessPoolExecutor                          |
+| Testing              | pytest                                       |
+| Configuration        | JSON در نسخه اول                             |
+
+نسخه وابستگی‌ها باید در محیط اجرایی تثبیت و ثبت شود.
+
+در نسخه اول از پیچیده‌کردن معماری با پایگاه داده، Docker، Message Broker یا سیستم توزیع‌شده خودداری می‌کنیم.
+
+## **۳.۲. Mealpy Integration**
+
+Mealpy موتور اصلی بهینه‌سازی است.
+
+دو گروه الگوریتم داریم:
+
+**گروه اول: الگوریتم‌های آماده**
+
+مانند:
+
+- DE
+- PSO
+- GA
+- GWO
+- JADE
+- SHADE
+
+این الگوریتم‌ها مستقیماً از Mealpy استفاده می‌شوند.
+
+**گروه دوم: الگوریتم‌های سفارشی**
+
+الگوریتم‌های پژوهشی باید از کلاس زیر ارث‌بری کنند:
+
+```
+mealpy.Optimizer
+```
+
+الگوریتم سفارشی باید:
+
+- با ساختار جمعیت و Agentهای Mealpy سازگار باشد.
+- از `self.generator` و `self.rng` استفاده کند.
+- شمارش FE را از سازوکار Mealpy پیروی کند.
+- به Runner، Tracker و Storage وابسته نباشد.
+- پارامترهای اختصاصی خود را در Constructor دریافت کند.
+
+هیچ Algorithm Interface موازی با Mealpy ایجاد نمی‌کنیم.
+
+## **۳.۳. تنظیمات اجرای Optimizer**
+
+در نسخه اول:
+
+```
+mode = "single"
+```
+
+حتی در اجرای موازی، هر Optimizer به‌صورت مستقل و در حالت single اجرا می‌شود.
+
+دلیل: جلوگیری از Nested Parallelism و کنترل دقیق‌تر اجرای Trialها.
+
+# **۴. قرارداد Experiment Metadata**
+
+FROZEN — v1.0
+
+این فایل مشخصات ثابت و تنظیمات آزمایش را نگهداری می‌کند.
+
+نام فایل:
+
+```
+experiment.json
+```
+
+## **۴.۱. Schema نهایی**
+
+```
+{
+  "schema_version": "1.0",
+
+  "experiment": {
+    "id": "DE_Sphere_10D_Experiment",
+    "name": "Differential Evolution on Sphere 10D",
+    "description": "Evaluation of OriginalDE on Sphere benchmark",
+    "campaign_id": "Sphere_10D_Comparison",
+    "created_at": "2026-11-28T10:00:00+00:00"
+  },
+
+  "algorithm": {
+    "name": "OriginalDE",
+    "module": "mealpy.evolutionary_based.DE",
+    "class": "OriginalDE",
+
+    "package": {
+      "name": "mealpy",
+      "version": "3.0.3"
+    },
+
+    "parameters": {
+      "epoch": 1000,
+      "pop_size": 50,
+      "wf": 0.7,
+      "cr": 0.9
+    },
+
+    "source": null
+  },
+
+  "problem": {
+    "name": "Sphere_10D",
+    "category": "benchmark",
+    "objective": "Sphere",
+    "minmax": "min",
+    "dimension": 10,
+
+    "bounds": {
+      "lower": -10.0,
+      "upper": 10.0
+    },
+
+    "metadata": {
+      "benchmark_suite": "Custom",
+      "function_id": null
+    }
+  },
+
+  "budget": {
+    "type": "function_evaluations",
+    "max_fe": 10000,
+    "termination_policy": "mealpy_native"
+  },
+
+  "trials": {
+    "seeds": [
+      42,
+      123,
+      456,
+      789
+    ]
+  },
+
+  "execution": {
+    "mode": "parallel",
+    "n_jobs": 2,
+    "optimizer_mode": "single"
+  },
+
+  "reproducibility": {
+    "seed_policy": "per_trial",
+    "seed_control": "mealpy_optimizer",
+    "rng_policy": "algorithm_dependent",
+    "verification": "not_verified"
+  },
+
+  "environment": {
+    "python": {
+      "version": "3.11.0",
+      "implementation": "CPython"
+    },
+
+    "packages": {
+      "mealpy": "3.0.3",
+      "numpy": "1.26.0",
+      "scipy": "1.16.3"
+    },
+
+    "system": {
+      "os": "Windows",
+      "platform": "Windows-10-10.0.19045-SP0",
+      "architecture": "AMD64"
+    }
+  }
+}
+```
+
+این نمونه، قالب مرجع است. مقادیر واقعی با تنظیمات Experiment جایگزین می‌شوند.
+
+## **۴.۲. تصمیم‌های قطعی Metadata**
+
+- Schema نسخه اول Strict است؛ فیلد ناشناخته رد می‌شود.
+- `count` برای تعداد Trialها ذخیره نمی‌شود؛ از تعداد Seedها استخراج می‌شود.
+- `dimension` از Bounds استخراج می‌شود.
+- Bounds می‌تواند اسکالر یا برداری باشد.
+- Lower و Upper باید هر دو اسکالر یا هر دو برداری باشند.
+- در حالت برداری طول دو آرایه باید برابر Dimension باشد.
+- تمام Bounds باید finite باشند.
+- Boolean به‌عنوان مقدار عددی Bounds پذیرفته نمی‌شود.
+- در تمام ابعاد باید `lower < upper` برقرار باشد.
+- `minmax` فقط `min` یا `max` است.
+- تابع هدف در نسخه اول تک‌هدفه است.
+- `algorithm.parameters` پارامترهای اختصاصی الگوریتم را نگهداری می‌کند.
+- `source` اختیاری است؛ برای الگوریتم سفارشی بهتر است شناسه Repository و Commit Hash ثبت شود.
+- کد تابع هدف، lambda، Python object و Decoder داخل JSON ذخیره نمی‌شوند.
+- `metadata` مسئله می‌تواند اطلاعات اختصاصی Benchmark، Engineering یا HPO را نگهداری کند.
+
+## **۴.۳. اعتبارسنجی Metadata**
+
+قبل از شروع هر Trial، موارد زیر باید بررسی شوند:
+
+1. ساختار JSON معتبر باشد.
+2. فیلدهای الزامی وجود داشته باشند.
+3. فیلد ناشناخته وجود نداشته باشد.
+4. Algorithm قابل Resolve باشد.
+5. کلاس Algorithm از `mealpy.Optimizer` ارث‌بری کند.
+6. نسخه Mealpy با نسخه مورد انتظار سازگار باشد.
+7. پارامترهای Algorithm معتبر باشند.
+8. Bounds و Dimension معتبر باشند.
+9. Problem Factory قابل اجرا باشد.
+10. Seedها یکتا و معتبر باشند.
+11. تنظیمات Execution معتبر باشند.
+12. اجزای موردنیاز Worker قابلیت Serialization داشته باشند.
+
+اگر Metadata یا Algorithm Configuration نامعتبر باشد، Experiment باید پیش از اجرای Trialها متوقف شود.
+
+# **۵. قرارداد Algorithm Registry**
+
+FROZEN — v1.0
+
+## **مسئولیت**
+
+Algorithm Registry تنها مرجع مجاز برای شناسایی و دسترسی به الگوریتم‌ها است.
+
+ساختار مفهومی:
+
+```
+algorithm_config = {    "class": DE.OriginalDE,    "params": {        "epoch": 1000,        "pop_size": 50,        "wf": 0.7,        "cr": 0.9    }}
+```
+
+Runner فقط کلاس و پارامترها را دریافت می‌کند.
+
+Runner نباید بداند `wf` یا `cr` چه معنایی دارند.
+
+## **قواعد Registry**
+
+- الگوریتم‌های آماده Mealpy در Registry مجاز تعریف می‌شوند.
+- الگوریتم‌های سفارشی با ثبت صریح کلاس اضافه می‌شوند.
+- Import آزاد و کنترل‌نشده از مسیر دلخواه ممنوع است.
+- کلاس باید از `mealpy.Optimizer` ارث‌بری کند.
+- پارامترها باید با Constructor سازگار باشند.
+- پارامترهای اجباری باید وجود داشته باشند.
+- مقادیر نامعتبر و کلیدهای ناشناخته باید شناسایی شوند.
+- کلاس و پارامترها قبل از اجرای Trial اعتبارسنجی شوند.
+
+صرف `inspect.signature` برای اعتبارسنجی کافی نیست؛ به‌خصوص برای Constructorهایی که `**kwargs` دارند.
+
+بنابراین علاوه بر بررسی Signature، در Preflight یک نمونه آزمایشی از Optimizer ساخته می‌شود و بدون اجرای `solve()` کنار گذاشته می‌شود.
+
+این کار باید بدون اجرای تابع هدف و بدون مصرف بودجه FE انجام شود.
+
+# **۶. قرارداد Problem**
+
+FROZEN — v1.0
+
+## **۶.۱. کلاس پایه**
+
+```
+OptimizationProblem
+```
+
+از کلاس زیر ارث‌بری می‌کند:
+
+```
+mealpy.Problem
+```
+
+## **۶.۲. مسئولیت**
+
+Problem فقط مسئول تعریف مسئله و تابع هدف است.
+
+فیلدهای اصلی:
+
+| فیلد                 | توضیح                 |
+| -------------------- | --------------------- |
+| `name`               | نام مسئله             |
+| `objective_function` | تابع هدف              |
+| `bounds`             | محدوده متغیرها        |
+| `minmax`             | جهت بهینه‌سازی        |
+| `dimension`          | Dimension استخراجی    |
+| `metadata`           | اطلاعات اختصاصی مسئله |
+
+در نسخه اول:
+
+```
+n_objs = 1obj_weights = [1.0]
+```
+
+برای جلوگیری از اجرای Objective Probe در Mealpy.
+
+## **۶.۳. قرارداد تابع هدف**
+
+امضای مفهومی:
+
+```
+objective_function(solution) -> float
+```
+
+خروجی باید:
+
+- عددی باشد.
+- اسکالر باشد.
+- finite باشد.
+- با جهت بهینه‌سازی تعریف‌شده سازگار باشد.
+
+اعتبارسنجی خروجی در EvaluationTracker انجام می‌شود، نه در Problem.
+
+## **۶.۴. Problem Factory**
+
+برای هر Trial باید یک Problem مستقل ساخته شود.
+
+امضای مفهومی:
+
+```
+problem_factory(trial_context, tracker)
+```
+
+Factory مسئول آماده‌سازی وابستگی‌های مسئله است.
+
+مثلاً:
+
+- Benchmark: ساخت تابع هدف و Bounds.
+- Engineering: آماده‌سازی مسئله مهندسی.
+- HPO: بارگذاری داده و آماده‌سازی Pipeline.
+
+Problem Factory نباید از Runner یا Storage اطلاع داشته باشد.
+
+برای اجرای ProcessPool، Factory و وابستگی‌های لازم باید Pickle-safe باشند.
+
+از Lambda و تابع محلی برای ساخت اجزای Worker اجتناب می‌کنیم.
+
+## **۶.۵. محدوده نسخه اول**
+
+- Continuous Optimization
+- Single Objective
+- Bounds محدود و معتبر
+- پشتیبانی از Minimize و Maximize
+
+مسائل چندهدفه، بهینه‌سازی بدون قید به شکل عمومی و الگوریتم‌های باینری هنوز جزء نسخه اول نیستند.
+
+مسائل مهندسی دارای قید می‌توانند در نسخه اول با روش Penalty یا یک Scalar Objective Adapter پشتیبانی شوند.
+
+# **۷. قرارداد EvaluationTracker**
+
+FROZEN — v1.0
+
+Tracker مرجع نهایی شمارش و ثبت نتایج تابع هدف است.
+
+## **۷.۱. مسئولیت‌ها**
+
+- شمارش Function Evaluation
+- اعتبارسنجی خروجی Objective
+- نگهداری Best Fitness
+- نگهداری Best Solution
+- ثبت Convergence
+- حفظ آخرین جواب معتبر در صورت وقوع خطا
+
+## **۷.۲. شمارش FE**
+
+تصمیم نهایی:
+
+```
+FE Counting Policy = started
+```
+
+هر بار شروع فراخوانی Objective، یک FE محسوب می‌شود.
+
+ترتیب:
+
+1. افزایش FE
+2. اجرای تابع هدف
+3. بررسی نوع خروجی
+4. بررسی finite بودن
+5. به‌روزرسانی Best
+6. ثبت Convergence
+
+اگر تابع هدف Exception ایجاد کند:
+
+- FE افزایش یافته است.
+- Convergence ثبت نمی‌شود.
+- Best قبلی حفظ می‌شود.
+- Exception به لایه بالاتر منتقل می‌شود.
+
+## **۷.۳. Best Solution**
+
+مرجع اصلی:
+
+```
+tracker.best_fitness
+tracker.best_solution
+```
+
+Mealpy Best Agent فقط برای Diagnostic استفاده می‌شود.
+
+## **۷.۴. Convergence**
+
+تمام ارزیابی‌های معتبر ثبت می‌شوند.
+
+ساختار:
+
+```
+{    "fe": 1,    "best_fitness": 123.45}
+```
+
+Convergence بر اساس FE است، نه Epoch.
+
+# **۸. قرارداد FE و Termination**
+
+FROZEN — v1.0
+
+بودجه اصلی آزمایش:
+
+```
+Function Evaluations
+```
+
+سیاست توقف:
+
+```
+termination_policy = "mealpy_native"
+```
+
+در Mealpy 3.0.3:
+
+```
+termination = {    "max_fe": max_fe}
+```
+
+Mealpy توقف FE را در پایان Epoch بررسی می‌کند؛ بنابراین Actual FE ممکن است از Max FE عبور کند.
+
+مثال آزمایش واقعی:
+
+```
+Requested FE = 103
+Actual FE = 120
+Overshoot = 17
+```
+
+این رفتار پذیرفته شده است.
+
+## **فیلدهای ثبت‌شده**
+
+```
+requested_fe
+actual_fe
+internal_fe
+```
+
+- Requested FE: بودجه درخواستی
+- Actual FE: تعداد فراخوانی‌های آغازشده
+- Internal FE: شمارنده Mealpy
+
+Epoch نیز می‌تواند محدودیت جداگانه باشد.
+
+هرکدام از شروط توقف زودتر فعال شود، اجرای Trial خاتمه می‌یابد.
+
+برای آزمایش‌هایی که مقایسه بر مبنای FE دارند، باید مقدار Epoch به‌اندازه‌ای بزرگ باشد که پیش از FE محدودکننده نشود؛ مگر آنکه توقف زودتر بر اساس Epoch عمداً بخشی از پروتکل باشد.
+
+**Strict FE در نسخه اول تضمین نمی‌شود.**
+
+# **۹. قرارداد RNG و Reproducibility**
+
+FROZEN — v1.0
+
+## **۹.۱. سیاست Seed**
+
+هر Trial Seed مستقل دارد:
+
+```
+seeds = [42, 123, 456, 789]
+```
+
+Seed به Optimizer داده می‌شود:
+
+```
+optimizer.solve(    problem,    seed=seed,    mode="single")
+```
+
+Mealpy دو RNG داخلی دارد:
+
+```
+self.generatorself.rng
+```
+
+الگوریتم‌های سفارشی باید از همین RNGها استفاده کنند.
+
+## **۹.۲. محدودیت مهم**
+
+Seed یکسان لزوماً جمعیت اولیه یکسان برای همه الگوریتم‌ها ایجاد نمی‌کند.
+
+همچنین تمام الگوریتم‌های آماده Mealpy الزاماً از RNG داخلی Mealpy استفاده نمی‌کنند.
+
+مثال شناخته‌شده: برخی الگوریتم‌ها از RNG کتابخانه‌های دیگر استفاده می‌کنند.
+
+بنابراین:
+
+```
+{
+  "seed_policy": "per_trial",
+  "seed_control": "mealpy_optimizer",
+  "rng_policy": "algorithm_dependent",
+  "verification": "not_verified"
+}
+```
+
+تا زمانی که رفتار بازتولیدپذیری یک الگوریتم عملاً بررسی نشده باشد، نباید آن را `verified` اعلام کنیم.
+
+## **۹.۳. پروتکل مقایسه منصفانه**
+
+برای مقایسه الگوریتم‌ها:
+
+- مسائل یکسان
+- Dimension یکسان
+- Bounds یکسان
+- تابع هدف یکسان
+- جهت بهینه‌سازی یکسان
+- Seedهای متناظر
+- بودجه FE یکسان
+- شرایط توقف یکسان
+- پروتکل Initialization مستند
+
+استفاده از Seed یکسان به معنی Initialization یکسان نیست.
+
+در صورت پشتیبانی الگوریتم‌ها، می‌توان در آزمایش‌های خاص جمعیت اولیه مشترک تعریف کرد؛ اما این قابلیت در نسخه اول اجباری نیست.
+
+# **۱۰. قرارداد Parallel Execution**
+
+FROZEN — v1.0
+
+## **۱۰.۱. موتور موازی‌سازی**
+
+```
+ProcessPoolExecutor
+```
+
+سطح موازی‌سازی:
+
+```
+Trial Level
+```
+
+هر Worker یک Trial مستقل را اجرا می‌کند.
+
+## **۱۰.۲. ساختار Worker**
+
+هر Worker باید مستقل باشد و اجزای زیر را خودش بسازد:
+
+- Tracker
+- Problem
+- Optimizer
+- Seed Context
+- TrialResult
+
+ساختار مفهومی:
+
+```
+ProcessPoolExecutor
+    |
+    +-- Worker 1
+    |      |
+    |      +-- Tracker
+    |      +-- Problem
+    |      +-- Optimizer
+    |      +-- TrialResult
+    |
+    +-- Worker 2
+    |      |
+    |      +-- Tracker
+    |      +-- Problem
+    |      +-- Optimizer
+    |      +-- TrialResult
+    |
+    +-- Worker 3
+           |
+           +-- Tracker
+           +-- Problem
+           +-- Optimizer
+           +-- TrialResult
+```
+
+## **۱۰.۳. تنظیمات**
+
+- `mode="single"` برای Optimizer
+- `n_jobs=1` برای اجرای ترتیبی
+- `n_jobs>=2` برای اجرای موازی
+- جلوگیری از Nested Parallelism
+- Problem مستقل برای هر Worker
+- هیچ متغیر Global ضروری برای ارتباط Workerها استفاده نشود.
+
+## **۱۰.۴. Failure Isolation**
+
+اگر یک Trial شکست بخورد:
+
+- نتیجه آن Trial با وضعیت `failed` ثبت می‌شود.
+- سایر Trialها ادامه می‌یابند.
+- Experiment فقط در صورت خطای زیرساختی غیرقابل ادامه متوقف می‌شود.
+
+این رفتار در آزمایش واقعی قبلی تأیید شده است.
+
+## **۱۰.۵. محدودیت منابع**
+
+در نسخه اول:
+
+- تعداد Workerها قابل تنظیم است.
+- محدودیت‌های CPU و حافظه باید لحاظ شوند.
+- کتابخانه‌های داخلی مانند BLAS نباید به‌صورت ناخواسته Threadهای زیادی ایجاد کنند.
+- Parallel Fitness به‌صورت پیش‌فرض فعال نیست.
+
+# **۱۱. قرارداد TrialResult**
+
+FROZEN — v1.0
+
+هر Trial یک فایل مستقل دارد:
+
+```
+trial_42.json
+```
+
+## **Schema رسمی**
+
+```
+{
+  "schema_version": "1.0",
+
+  "identity": {
+    "experiment_id": "DE_Sphere_10D_Experiment",
+    "trial_id": "trial_42",
+    "seed": 42
+  },
+
+  "configuration": {
+    "algorithm_name": "OriginalDE",
+    "problem_name": "Sphere_10D"
+  },
+
+  "execution": {
+    "status": "success",
+    "start_timestamp": "2026-11-28T10:00:00+00:00",
+    "end_timestamp": "2026-11-28T10:00:10+00:00",
+    "runtime": 10.0
+  },
+
+  "optimization": {
+    "best_fitness": 124.31337882250436,
+    "best_solution": [
+      1.2,
+      -2.3,
+      0.5
+    ]
+  },
+
+  "budget": {
+    "requested_fe": 100,
+    "actual_fe": 100,
+    "internal_fe": 100
+  },
+
+  "convergence": [
+    {
+      "fe": 1,
+      "best_fitness": 500.0
+    },
+    {
+      "fe": 2,
+      "best_fitness": 450.0
+    }
+  ],
+
+  "environment": {
+    "python": {
+      "version": "3.11.0",
+      "implementation": "CPython"
+    },
+
+    "packages": {
+      "mealpy": "3.0.3",
+      "numpy": "1.26.0",
+      "scipy": "1.16.3"
+    },
+
+    "system": {
+      "os": "Windows",
+      "platform": "Windows-10-10.0.19045-SP0",
+      "architecture": "AMD64"
+    }
+  },
+
+  "error": null,
+
+  "diagnostics": {
+    "tracker_best_fitness": 124.31337882250436,
+    "mealpy_best_fitness": 124.31337882250436,
+    "fitness_match": true,
+    "solution_match": true
+  }
+}
+```
+
+## **وضعیت‌های مجاز**
+
+```
+success
+failed
+cancelled
+interrupted
+```
+
+## **قواعد**
+
+- `best_fitness` و `best_solution` در Trial موفق الزامی و غیر Null هستند.
+- در Trial ناموفق می‌توانند Null باشند.
+- اگر جواب معتبر قبلی وجود داشته باشد، حفظ می‌شود.
+- `actual_fe` تعداد Objective Callهای آغازشده است.
+- `internal_fe` شمارنده Mealpy است.
+- Convergence شامل تمام ارزیابی‌های معتبر است.
+- Convergence در همان فایل Trial ذخیره می‌شود.
+- `error` در Trial موفق Null است.
+- Diagnostics اختیاری است.
+- Timestamp برای زمان تقویمی است.
+- Runtime با ساعت monotonic محاسبه می‌شود.
+- `timestamp` عمومی حذف شده است.
+
+مراحل ثبت خطا:
+
+```
+initialization
+optimization
+finalization
+serialization
+```
+
+یک نکته اجرایی: اگر خود ذخیره‌سازی JSON شکست بخورد، ممکن است نتوان همان خطا را داخل همان فایل ثبت کرد. در این وضعیت خطای Storage باید در گزارش عملیاتی جداگانه ثبت شود و وضعیت Trial تا زمان بازیابی نباید به‌اشتباه موفق اعلام شود.
+
+# **۱۲. قرارداد ExperimentResult**
+
+FROZEN — v1.0
+
+فایل:
+
+```
+experiment_result.json
+```
+
+مسئولیت آن ثبت وضعیت کلی Experiment و خلاصه نتایج Trialها است.
+
+## **Schema رسمی**
+
+```
+{
+  "schema_version": "1.0",
+
+  "experiment_id": "DE_Sphere_10D_Experiment",
+
+  "status": "completed",
+
+  "execution_summary": {
+    "total_trials": 4,
+    "finished_trials": 4,
+    "successful_trials": 3,
+    "failed_trials": 1,
+    "cancelled_trials": 0,
+    "interrupted_trials": 0
+  },
+
+  "timing": {
+    "start_timestamp": "2026-11-28T10:00:00+00:00",
+    "end_timestamp": "2026-11-28T10:00:10+00:00",
+    "runtime": 10.0
+  },
+
+  "trial_results": [
+    {
+      "trial_id": "trial_42",
+      "seed": 42,
+      "status": "success",
+      "result_file": "trials/trial_42.json"
+    },
+    {
+      "trial_id": "trial_123",
+      "seed": 123,
+      "status": "failed",
+      "result_file": "trials/trial_123.json"
+    }
+  ],
+
+  "artifacts": {
+    "trial_directory": "trials"
+  }
+}
+```
+
+## **وضعیت‌های Experiment**
+
+```
+created
+running
+completed
+failed
+cancelled
+interrupted
+```
+
+## **قواعد مهم**
+
+- ExperimentResult هنگام شروع Experiment ایجاد می‌شود.
+- بعد از هر Trial به‌روزرسانی می‌شود.
+- شمارش Trialها از نتایج واقعی محاسبه می‌شود.
+- فایل مرجع نتایج، فایل‌های مستقل Trial هستند.
+- ExperimentResult از روی Metadata و Trialها قابل بازسازی است.
+- در اجرای موازی، Runtime کل Experiment مستقل از مجموع Runtimeهای Trialها محاسبه می‌شود.
+- شکست یک Trial به‌تنهایی Experiment را `failed` نمی‌کند.
+- اگر همه Trialها تعیین تکلیف شوند و Experiment به‌صورت کلی لغو یا متوقف نشده باشد، وضعیت آن `completed` خواهد بود.
+
+آمار Fitness در این فایل ذخیره نمی‌شود؛ محاسبه آن بر عهده Analysis است.
+
+# **۱۳. قرارداد ResultStore**
+
+FROZEN — v1.0
+
+## **مسئولیت**
+
+ResultStore مسئول تمام عملیات ذخیره و بازیابی نتایج است.
+
+شامل:
+
+- ایجاد پوشه Experiment
+- ذخیره Metadata
+- ذخیره TrialResult
+- ذخیره ExperimentResult
+- بارگذاری نتایج
+- بررسی فایل‌های موجود
+- بازسازی خلاصه Experiment
+- مدیریت خطاهای ذخیره‌سازی
+
+## **۱۳.۱. فرمت**
+
+فرمت اصلی:
+
+```
+JSON
+```
+
+چرا JSON؟
+
+- خوانا و قابل بررسی دستی است.
+- مستقل از الگوریتم است.
+- با Python و سایر زبان‌ها سازگار است.
+- برای تحلیل مجدد مناسب است.
+- امکان اعتبارسنجی ساختاری دارد.
+
+## **۱۳.۲. Atomic Storage**
+
+تمام فایل‌های مهم باید به‌صورت اتمیک ذخیره شوند.
+
+روش:
+
+1. نوشتن در فایل موقت در همان پوشه.
+2. Flush و در صورت امکان Sync.
+3. جایگزینی فایل اصلی با `os.replace`.
+
+هدف: جلوگیری از باقی‌ماندن فایل JSON ناقص در اثر قطع برنامه.
+
+## **۱۳.۳. استقلال فایل‌ها**
+
+هر Trial در فایل مستقل ذخیره می‌شود.
+
+Workerها نباید هم‌زمان روی یک فایل مشترک بنویسند.
+
+ترجیح معماری:
+
+- Worker نتیجه Trial را تولید کند.
+- نتیجه را به Orchestrator برگرداند.
+- Orchestrator ذخیره‌سازی و به‌روزرسانی ExperimentResult را مدیریت کند.
+
+این طراحی احتمال Race Condition را کاهش می‌دهد.
+
+## **۱۳.۴. Recovery**
+
+اگر برنامه در میانه Experiment متوقف شود:
+
+- فایل‌های Trial موجود حفظ می‌شوند.
+- Trialهای موفق دوباره اجرا نمی‌شوند.
+- Trialهای ناموفق طبق سیاست Resume قابل بررسی هستند.
+- ExperimentResult از روی فایل‌های موجود بازسازی می‌شود.
+
+در نسخه اول Resume به معنی ادامه مدیریت Trialهای باقی‌مانده است، نه بازسازی دقیق وضعیت داخلی الگوریتم از همان نقطه قطع‌شده.
+
+# **۱۴. قرارداد ResultValidator**
+
+FROZEN — v1.0
+
+Validator مسئول کنترل صحت فایل‌های ذخیره‌شده است.
+
+دو سطح اصلی دارد.
+
+## **۱۴.۱. Trial Validation**
+
+- بررسی Schema
+- بررسی نوع داده‌ها
+- بررسی Identity
+- بررسی Seed
+- بررسی Dimension
+- بررسی Fitness
+- بررسی Solution
+- بررسی FE
+- بررسی Convergence
+- بررسی وضعیت و خطا
+- بررسی جهت Minimize/Maximize
+
+### **قواعد Convergence**
+
+برای Minimize:
+
+\\[ f\_{best,t} \leq f\_{best,t-1} \\]
+
+برای Maximize:
+
+\\[ f\_{best,t} \geq f\_{best,t-1} \\]
+
+همچنین:
+
+\\[ |\text{Convergence}| \leq \text{ActualFE} \\]
+
+و برای Trial موفق:
+
+\\[ |\text{Convergence}| = \text{ActualFE} \\]
+
+### **کنترل Tracker و Mealpy**
+
+در حالت عادی:
+
+```
+actual_fe == internal_fe
+```
+
+اما اختلاف نباید بدون بررسی باعث حذف نتیجه شود؛ باید به‌عنوان ناسازگاری گزارش شود.
+
+## **۱۴.۲. Experiment Validation**
+
+- تطبیق Experiment ID
+- بررسی تعداد Trialها
+- بررسی Seedها
+- شناسایی Trialهای تکراری
+- شناسایی Trialهای مفقود
+- بررسی مسیر فایل‌ها
+- کنترل وضعیت کلی Experiment
+- تطبیق شمارنده‌ها با Trialهای واقعی
+
+Validator باید خروجی قابل استفاده برای گزارش Audit تولید کند.
+
+# **۱۵. قرارداد ExperimentRunner و TrialRunner**
+
+FROZEN — v1.0
+
+این بخش نقطه اتصال قراردادهای قبلی است.
+
+## **۱۵.۱. ExperimentRunner**
+
+مسئول مدیریت کل Experiment:
+
+- دریافت Metadata
+- اعتبارسنجی اولیه
+- ایجاد پوشه نتایج
+- Resolve کردن Algorithm
+- آماده‌سازی Trialها
+- انتخاب Sequential یا Parallel
+- مدیریت ProcessPoolExecutor
+- جمع‌آوری نتایج
+- مدیریت Failure Isolation
+- به‌روزرسانی ExperimentResult
+- پایان دادن به Experiment
+
+ExperimentRunner نباید وارد منطق تابع هدف یا الگوریتم شود.
+
+## **۱۵.۲. TrialRunner**
+
+مسئول اجرای یک Trial مستقل:
+
+1. دریافت Seed و تنظیمات Experiment
+2. ایجاد EvaluationTracker
+3. ایجاد Problem از طریق Factory
+4. ایجاد Optimizer از طریق Registry
+5. اجرای `solve()`
+6. استخراج نتیجه Tracker
+7. مقایسه Diagnostic با Mealpy
+8. ایجاد TrialResult
+9. تحویل نتیجه به لایه مدیریت اجرا
+
+TrialRunner نباید مسئول تحلیل آماری یا رسم نمودار باشد.
+
+## **۱۵.۳. ترتیب اجرای کل سیستم**
+
+```
+Experiment Metadata
+        |
+        v
+Metadata Validation
+        |
+        v
+Algorithm Registry
+        |
+        v
+ExperimentRunner
+        |
+        +-----------------------+
+        |                       |
+        v                       v
+    TrialRunner             TrialRunner
+        |                       |
+        v                       v
+    Problem Factory         Problem Factory
+        |                       |
+        v                       v
+    EvaluationTracker       EvaluationTracker
+        |                       |
+        v                       v
+    Optimizer               Optimizer
+        |                       |
+        v                       v
+    TrialResult             TrialResult
+        |                       |
+        +-----------+-----------+
+                    |
+                    v
+                 Storage
+                    |
+                    v
+           ExperimentResult
+                    |
+                    v
+               Validator
+                    |
+                    v
+                Analysis
+                    |
+                    v
+             Reports & Plots
+```
+
+# **۱۶. قرارداد Analysis**
+
+FROZEN — v1.0
+
+این بخش باید فلسفه تحلیل FS-MHA را حفظ کند: نتایج خام مستقل ذخیره شوند و هر زمان که لازم بود بتوان تحلیل را مجدداً انجام داد.
+
+## **۱۶.۱. اصل استقلال**
+
+Analysis نباید الگوریتم را اجرا کند.
+
+ورودی Analysis:
+
+```
+experiment.json
+experiment_result.json
+trial_*.json
+```
+
+خروجی Analysis در پوشه جداگانه ذخیره می‌شود.
+
+## **۱۶.۲. مسئولیت‌ها**
+
+| مؤلفه                | مسئولیت               |
+| -------------------- | --------------------- |
+| Result Loader        | بارگذاری نتایج        |
+| Completeness Audit   | بررسی کامل بودن نتایج |
+| Aggregation          | محاسبه آمار توصیفی    |
+| Statistical Analysis | آزمون‌های آماری       |
+| Convergence Analysis | تحلیل همگرایی         |
+| Runtime Analysis     | تحلیل زمان اجرا       |
+| Visualization        | رسم نمودارها          |
+| Reporting            | تولید گزارش و Excel   |
+
+## **۱۶.۳. آمار توصیفی**
+
+برای هر Algorithm و Problem:
+
+- Mean
+- Standard Deviation
+- Median
+- Minimum
+- Maximum
+- IQR
+- Number of Successful Trials
+- Number of Failed Trials
+
+در مسائل Minimization:
+
+- Best: کمترین مقدار
+- Worst: بیشترین مقدار
+
+در مسائل Maximization:
+
+- Best: بیشترین مقدار
+- Worst: کمترین مقدار
+
+آمار جهت‌محور است؛ نباید در تمام مسائل فرض کنیم مقدار کمتر بهتر است.
+
+## **۱۶.۴. تحلیل آماری مقایسه‌ای**
+
+بر اساس رویکرد FS-MHA:
+
+- Friedman Test
+- Wilcoxon Signed-Rank
+- Holm Correction
+- Nemenyi Post-hoc
+- Critical Difference Diagram
+- Pairwise Win/Tie/Loss
+
+نکته روش‌شناختی مهم:
+
+در مقایسه چند الگوریتم روی چند Benchmark، واحد بلوک آماری باید مسئله یا Dataset باشد؛ نه اینکه تمام Trialهای یک مسئله به‌عنوان مسائل مستقل فرض شوند.
+
+رویکرد پیش‌فرض:
+
+1. نتایج Trialها برای هر Algorithm/Problem تجمیع شوند.
+2. یک مقدار نماینده، مثلاً Mean یا Median، برای هر ترکیب محاسبه شود.
+3. الگوریتم‌ها روی مجموعه مسائل مشترک مقایسه شوند.
+4. Friedman روی بلوک‌های مسئله اجرا شود.
+5. آزمون‌های پس‌آزمون روی رتبه‌ها یا نتایج زوجی انجام شوند.
+
+اگر تعداد مسائل یا شرایط آماری برای آزمون خاص کافی نباشد، Analysis باید این محدودیت را گزارش کند و نباید نتیجه آماری نامعتبر تولید کند.
+
+همچنین Wilcoxon روی Seedهای متناظر می‌تواند یک تحلیل تکمیلی باشد، اما نباید جایگزین تحلیل روی مجموعه مسائل شود.
+
+## **۱۶.۵. Convergence Analysis**
+
+مبنای محور افقی:
+
+```
+Function Evaluations
+```
+
+نه Epoch.
+
+امکانات:
+
+- رسم منحنی هر Trial
+- Mean Convergence
+- Median Convergence
+- Standard Deviation یا IQR Band
+- مقایسه الگوریتم‌ها
+- مقایسه مسائل
+
+برای تجمیع منحنی‌ها، FEها باید روی شبکه مشترک هم‌تراز شوند.
+
+نباید برای یک Trial که زودتر متوقف شده، مقادیر مصنوعی و نامعتبر ساخته شود. محدوده مقایسه باید بر اساس FE مشترک و داده‌های معتبر تعیین شود.
+
+## **۱۶.۶. Runtime Analysis**
+
+موارد:
+
+- Mean Runtime
+- Standard Deviation
+- Median Runtime
+- Min/Max Runtime
+- مقایسه زمان اجرای الگوریتم‌ها
+- مقایسه Sequential و Parallel
+
+Runtime موازی‌سازی معیار سرعت الگوریتم نیست؛ زیرا سربار ProcessPool و سخت‌افزار هم دخیل هستند.
+
+بنابراین زمان الگوریتم و زمان کل Experiment باید از هم متمایز باشند.
+
+## **۱۶.۷. Visualization**
+
+نمودارهای نسخه اول:
+
+- Convergence Curves
+- Mean Convergence
+- Fitness Boxplot
+- Fitness Distribution
+- Friedman Ranking
+- Critical Difference Diagram
+- Wilcoxon Heatmap
+- Win/Tie/Loss
+- Runtime Comparison
+
+## **۱۶.۸. Excel Reporting**
+
+مانند FS-MHA، خروجی Excel یکی از قابلیت‌های اصلی چارچوب خواهد بود.
+
+Sheetهای پیشنهادی:
+
+| Sheet               | محتوا                |
+| ------------------- | -------------------- |
+| Experiment Info     | مشخصات آزمایش        |
+| Raw Trials          | نتایج خام Trialها    |
+| Completeness Audit  | بررسی کامل بودن      |
+| Fitness Summary     | آمار Fitness         |
+| Runtime Summary     | آمار زمان            |
+| Friedman            | نتیجه آزمون Friedman |
+| Wilcoxon            | مقایسه زوجی          |
+| Nemenyi             | نتایج پس‌آزمون       |
+| Rankings            | رتبه‌بندی            |
+| Convergence Summary | خلاصه همگرایی        |
+
+Excel خروجی Analysis است، نه منبع اصلی ذخیره نتایج.
+
+# **۱۷. قرارداد Benchmark Environment**
+
+FROZEN — v1.0
+
+این محیط مصرف‌کننده هسته عمومی است.
+
+## **مسئولیت‌ها**
+
+- تعریف Benchmark Function
+- تعریف Bounds
+- تعریف Dimension
+- تعریف Minimize/Maximize
+- ثبت اطلاعات Benchmark Suite
+- آماده‌سازی Problem
+- ثبت اطلاعات مرجع مسئله
+
+نمونه Metadata:
+
+```
+{
+  "benchmark_suite": "CEC2022",
+  "function_id": 1,
+  "dimension": 10,
+  "reference_optimum": 0.0
+}
+```
+
+در صورت استفاده از CEC، نسخه Suite و فایل‌های داده مورد استفاده نیز باید ثبت شوند؛ برای مثال مشخصات Shift یا Rotation و در صورت امکان Hash فایل‌های وابسته.
+
+## **سیاست‌ها**
+
+- Objective باید در ورودی یک بردار بگیرد و یک مقدار اسکالر بدهد.
+- نسخه تابع هدف باید مشخص باشد.
+- Benchmarkهای تصادفی باید Seed و سیاست تصادفی خود را مشخص کنند.
+- تابع هدف نباید وضعیت پنهان بین فراخوانی‌ها نگهداری کند، مگر آنکه بخشی از تعریف رسمی مسئله باشد.
+- اطلاعات Benchmark در هسته عمومی ذخیره نمی‌شود.
+
+# **۱۸. قرارداد Engineering Problems**
+
+FROZEN — v1.0
+
+مسائل مهندسی در نسخه اول از همان قرارداد عمومی Problem استفاده می‌کنند.
+
+ویژگی‌ها:
+
+- متغیرهای Continuous
+- Bounds اختصاصی
+- تابع هدف اسکالر
+- Minimize یا Maximize
+- امکان اعمال Penalty برای قیود
+- ثبت اطلاعات قیود در Metadata
+
+برای نسخه اول، چارچوب از Multi-objective Optimization و مدیریت عمومی Constraints پشتیبانی نمی‌کند.
+
+اگر مسئله مهندسی دارای قیود باشد، روش تبدیل قیود به تابع هدف اسکالر باید در Adapter آن مسئله تعریف و مستند شود.
+
+این محدودیت از پیچیده‌شدن هسته جلوگیری می‌کند.
+
+# **۱۹. قرارداد HPO Environment**
+
+FROZEN — v1.0
+
+HPO یک محیط مستقل است که از هسته عمومی بهینه‌سازی استفاده می‌کند.
+
+## **۱۹.۱. فضای تصمیم**
+
+بردار تصمیم پیوسته در بازه:
+
+\\[ x \in [0,1]^D \\]
+
+این بردار به Hyperparameterها Decode می‌شود.
+
+## **۱۹.۲. Decoder**
+
+پشتیبانی از:
+
+- Continuous
+- Integer
+- Categorical
+
+Decoder در لایه HPO قرار می‌گیرد، نه در OptimizationProblem عمومی.
+
+## **۱۹.۳. Pipeline**
+
+HPO مسئول ساخت Pipeline است.
+
+ویژگی‌ها:
+
+- Dataset مشخص
+- Model مشخص
+- Hyperparameter Space
+- Cross Validation
+- Metric
+- Random State
+- Preprocessing Pipeline
+
+## **۱۹.۴. جلوگیری از Data Leakage**
+
+این قرارداد الزامی است:
+
+- Preprocessing باید داخل Pipeline باشد.
+- Fit کردن Preprocessor باید داخل هر Fold انجام شود.
+- Validation/Test نباید در Fit مرحله آموزش دخالت کند.
+- Foldها باید بین الگوریتم‌های مقایسه‌شونده ثابت باشند.
+- Splitها باید با Seed مشخص تولید شوند.
+- Test نهایی در صورت وجود، فقط بعد از انتخاب بهترین Configuration استفاده شود.
+
+## **۱۹.۵. خروجی HPO**
+
+Best Solution عمومی همچنان بردار نرمال‌شده است.
+
+اطلاعات Decodeشده مانند بهترین Hyperparameterها و جزئیات Metricها می‌توانند در `diagnostics` یا گزارش اختصاصی HPO ثبت شوند.
+
+هسته عمومی نباید فیلدهایی مانند `best_model` یا `best_classifier` داشته باشد.
+
+# **۲۰. قرارداد Configuration Management**
+
+FROZEN — v1.0
+
+در نسخه اول تنظیمات آزمایش از JSON خوانده می‌شوند.
+
+سه سطح تنظیمات داریم:
+
+| سطح         | محتوا                             |
+| ----------- | --------------------------------- |
+| Experiment  | تنظیمات اصلی آزمایش               |
+| Algorithm   | پارامترهای اختصاصی الگوریتم       |
+| Environment | تنظیمات Benchmark/HPO/Engineering |
+
+قواعد:
+
+- تنظیمات باید قبل از اجرا اعتبارسنجی شوند.
+- تنظیمات Experiment پس از شروع اجرا Immutable هستند.
+- تغییر Seed، Bounds، Algorithm Parameters یا Budget به معنی Experiment جدید است.
+- مقادیر باید JSON-compatible باشند.
+- تنظیمات پیش‌فرض باید محدود و مستند باشند.
+- تنظیمات مخفی و پراکنده در چند فایل Python ممنوع است.
+
+# **۲۱. قرارداد Environment Management**
+
+FROZEN — v1.0
+
+برای بازتولیدپذیری:
+
+- نسخه Python ثبت شود.
+- نسخه کتابخانه‌های اصلی ثبت شود.
+- سیستم‌عامل و Architecture ثبت شود.
+- نسخه Mealpy ثبت شود.
+- Worker Environment در TrialResult ثبت شود.
+- Environment اصلی در Experiment Metadata ثبت شود.
+
+تفاوت محیط اصلی و محیط Worker باید قابل تشخیص باشد.
+
+در نسخه اول نیازی به ساخت سیستم مجزای مدیریت محیط‌های مجازی نداریم؛ اما فایل وابستگی‌ها باید نسخه‌های تثبیت‌شده داشته باشد.
+
+# **۲۲. قرارداد Logging و Error Management**
+
+FROZEN — v1.0
+
+Logging از ذخیره‌سازی نتایج علمی جداست.
+
+Logging برای رخدادهای عملیاتی استفاده می‌شود:
+
+- شروع Experiment
+- شروع Trial
+- پایان Trial
+- خطاها
+- وضعیت Workerها
+- عملیات Storage
+- Recovery
+- زمان اجرا
+
+TrialResult و ExperimentResult منبع اطلاعات علمی هستند؛ Log منبع اطلاعات عملیاتی.
+
+## **Exception Hierarchy**
+
+حداقل دسته‌بندی خطاها:
+
+```
+FrameworkError
+    |
+    +-- ConfigurationError
+    |
+    +-- AlgorithmError
+    |
+    +-- ProblemError
+    |
+    +-- ExecutionError
+    |
+    +-- TrialError
+    |
+    +-- StorageError
+    |
+    +-- ValidationError
+    |
+    +-- AnalysisError
+```
+
+این‌ها دسته‌بندی منطقی هستند و الزاماً نباید برای هرکدام کلاس جداگانه‌ای بسازیم.
+
+اصل مهم:
+
+خطای Algorithm، خطای Storage و خطای Analysis نباید با یکدیگر اشتباه گرفته شوند.
+
+# **۲۳. قرارداد Testing**
+
+FROZEN — v1.0
+
+چارچوب باید قبل از استفاده پژوهشی، آزمون‌های مستقل داشته باشد.
+
+## **۲۳.۱. Unit Tests**
+
+- Bounds Validation
+- Problem Validation
+- Objective Validation
+- Tracker FE Counting
+- Best Fitness Update
+- Convergence
+- Algorithm Registry
+- TrialResult Serialization
+- ExperimentResult Serialization
+- JSON Validator
+
+## **۲۳.۲. Integration Tests**
+
+- Mealpy DE
+- Mealpy PSO
+- Custom Optimizer
+- Problem + Tracker + Optimizer
+- TrialRunner
+- ExperimentRunner
+- Sequential Execution
+- Parallel Execution
+- Storage
+- Recovery
+- Analysis
+
+## **۲۳.۳. Reproducibility Tests**
+
+- اجرای دوباره یک Trial با Seed یکسان
+- مقایسه Fitness
+- مقایسه Solution
+- مقایسه Convergence
+- مقایسه FE
+- مقایسه Sequential و Parallel
+
+نتایج باید بر اساس الگوریتم و شرایط اجرایی بررسی شوند؛ نباید بازتولیدپذیری را بدون آزمون برای همه الگوریتم‌های Mealpy فرض کنیم.
+
+## **۲۳.۴. Failure Tests**
+
+- Exception در Objective
+- خروجی NaN
+- خروجی Inf
+- خروجی غیرعددی
+- خطای Initialization
+- خطای Finalization
+- خطای Serialization
+- شکست یک Worker
+- توقف ناگهانی اجرای Experiment
+
+## **۲۳.۵. Regression Tests**
+
+هر تغییری در هسته باید با مجموعه‌ای از آزمایش‌های قبلی بررسی شود تا رفتار قراردادهای Frozen تغییر نکند.
+
+# **۲۴. قرارداد Extension و Plugin**
+
+FROZEN — v1.0
+
+هدف این است که توسعه‌دهنده بتواند بدون تغییر هسته، موارد زیر را اضافه کند:
+
+- Algorithm
+- Benchmark Function
+- Engineering Problem
+- HPO Space
+- Problem Factory
+- Analysis Extension
+
+اما در نسخه اول سیستم Plugin پیچیده ایجاد نمی‌کنیم.
+
+روش توسعه:
+
+1. تعریف کلاس یا Factory جدید
+2. ثبت صریح در Registry مربوط
+3. رعایت قراردادهای عمومی
+4. اجرای تست‌های سازگاری
+5. ثبت اطلاعات Source و Version
+
+اگر بعداً نیاز به Auto Discovery واقعی ایجاد شد، آن را به نسخه بعد منتقل می‌کنیم.
+
+# **۲۵. قرارداد Source Versioning**
+
+FROZEN — v1.0
+
+برای الگوریتم‌های سفارشی و مسائل اختصاصی باید امکان ردیابی منبع وجود داشته باشد.
+
+در صورت وجود، این اطلاعات ثبت می‌شوند:
+
+```
+{
+  "source": {
+    "type": "git",
+    "repository": "https://github.com/iamBehzad/example",
+    "commit": "COMMIT_HASH",
+    "version": "1.0.0"
+  }
+}
+```
+
+قواعد:
+
+- Commit Hash بر Branch Name اولویت دارد.
+- تغییر کد الگوریتم باید قابل ردیابی باشد.
+- نسخه منبع الگوریتم باید همراه نتایج ذخیره شود.
+- اطلاعات محرمانه یا مسیرهای شخصی نباید وارد Metadata شوند.
+
+# **۲۶. ساختار نهایی Repository**
+
+حالا باید تمام مسئولیت‌های بالا را به تعداد محدودی فایل و ماژول تبدیل کنیم.
+
+من ساختار زیر را پیشنهاد می‌کنم و آن را مبنای پیاده‌سازی قرار می‌دهم:
+
+```
+MHA-Framework/
+│
+├── README.md
+├── pyproject.toml
+├── requirements.txt
+├── .gitignore
+│
+├── configs/
+│   ├── benchmark/
+│   ├── engineering/
+│   └── hpo/
+│
+├── src/
+│   └── mha/
+│       │
+│       ├── __init__.py
+│       │
+│       ├── config.py
+│       │
+│       ├── core.py
+│       │
+│       ├── algorithms.py
+│       │
+│       ├── execution.py
+│       │
+│       ├── storage.py
+│       │
+│       ├── validation.py
+│       │
+│       ├── analysis.py
+│       │
+│       ├── reporting.py
+│       │
+│       └── environments/
+│           ├── __init__.py
+│           ├── benchmark.py
+│           ├── engineering.py
+│           └── hpo.py
+│
+├── experiments/
+│   ├── benchmark/
+│   ├── engineering/
+│   └── hpo/
+│
+├── results/
+│
+├── tests/
+│   ├── test_core.py
+│   ├── test_algorithms.py
+│   ├── test_execution.py
+│   ├── test_storage.py
+│   ├── test_validation.py
+│   └── test_analysis.py
+│
+└── examples/
+    ├── sphere_de.py
+    ├── algorithm_comparison.py
+    └── hpo_example.py
+```
+
+این ساختار عمداً کوچک نگه داشته شده است.
+
+## **مسئولیت فایل‌ها**
+
+| فایل             | مسئولیت                                |
+| ---------------- | -------------------------------------- |
+| `config.py`      | بارگذاری و اعتبارسنجی تنظیمات          |
+| `core.py`        | Problem، Tracker و مدل‌های Result      |
+| `algorithms.py`  | Algorithm Registry                     |
+| `execution.py`   | TrialRunner، ExperimentRunner و Worker |
+| `storage.py`     | JSON Storage، Atomic Write و Recovery  |
+| `validation.py`  | اعتبارسنجی نتایج                       |
+| `analysis.py`    | تجمیع و تحلیل آماری                    |
+| `reporting.py`   | نمودار و Excel                         |
+| `benchmark.py`   | Benchmark Adapter                      |
+| `engineering.py` | Engineering Adapter                    |
+| `hpo.py`         | HPO Adapter                            |
+
+نکته: الزاماً هر کلاس نباید در فایل مستقل قرار گیرد. ماژول‌ها بر اساس مسئولیت منطقی تفکیک شده‌اند.
+
+# **۲۷. ساختار نهایی خروجی آزمایش‌ها**
+
+ساختار خروجی را به شکل زیر تثبیت می‌کنیم:
+
+```
+results/
+│
+└── Sphere_10D_Comparison/
+    │
+    ├── DE_Sphere_10D/
+    │   │
+    │   ├── experiment.json
+    │   ├── experiment_result.json
+    │   │
+    │   └── trials/
+    │       ├── trial_42.json
+    │       ├── trial_123.json
+    │       ├── trial_456.json
+    │       └── trial_789.json
+    │
+    ├── PSO_Sphere_10D/
+    │   │
+    │   ├── experiment.json
+    │   ├── experiment_result.json
+    │   │
+    │   └── trials/
+    │       ├── trial_42.json
+    │       ├── trial_123.json
+    │       ├── trial_456.json
+    │       └── trial_789.json
+    │
+    └── analysis/
+        │
+        ├── analysis_config.json
+        ├── audit.json
+        ├── summary.json
+        ├── results.xlsx
+        │
+        └── plots/
+            ├── convergence/
+            ├── statistics/
+            └── runtime/
+```
+
+فایل‌های خام Trial هرگز با خروجی Analysis جایگزین نمی‌شوند.
+
+# **۲۸. تصمیم‌های نهایی که عمداً به نسخه بعد موکول می‌شوند**
+
+برای جلوگیری از بزرگ‌شدن غیرضروری نسخه اول، موارد زیر فعلاً خارج از محدوده هستند:
+
+| قابلیت                                | وضعیت    |
+| ------------------------------------- | -------- |
+| Binary Optimization                   | نسخه بعد |
+| Multi-objective Optimization          | نسخه بعد |
+| Native Constraint Handling            | نسخه بعد |
+| Distributed Execution                 | نسخه بعد |
+| GPU Optimization                      | نسخه بعد |
+| Database Storage                      | نسخه بعد |
+| Web Dashboard                         | نسخه بعد |
+| Auto Plugin Discovery                 | نسخه بعد |
+| Strict FE Enforcement                 | نسخه بعد |
+| Exact Mid-Trial Checkpoint/Resume     | نسخه بعد |
+| Advanced Adaptive Resource Scheduling | نسخه بعد |
+
+نکته: معماری نباید طوری طراحی شود که اضافه‌کردن این امکانات در آینده نیازمند بازنویسی کامل باشد؛ ولی برای پشتیبانی از آن‌ها هم نباید از ابتدا پیچیدگی غیرضروری ایجاد کنیم.
+
+# **۲۹. نقشه پیاده‌سازی**
+
+حالا که قراردادها تثبیت شده‌اند، ترتیب کدنویسی را هم مشخص می‌کنم.
+
+این ترتیب مهم است؛ چون اگر از Runner شروع کنیم، ممکن است بعداً مجبور به تغییر چندباره آن شویم.
+
+## **Implementation Roadmap**
+
+1. **مرحله ۱ — Project Foundation**
+
+   ساختار Repository، محیط Python، وابستگی‌ها، Config و Schemaها.
+2. **مرحله ۲ — Core**
+
+   OptimizationProblem، Bounds Validation، EvaluationTracker و Result Models.
+3. **مرحله ۳ — Algorithm Registry**
+
+   ثبت الگوریتم‌های Mealpy، اعتبارسنجی پارامترها و پشتیبانی از الگوریتم سفارشی.
+4. **مرحله ۴ — Storage و Validator**
+
+   ذخیره JSON، Atomic Write، اعتبارسنجی و Recovery.
+5. **مرحله ۵ — TrialRunner**
+
+   اجرای یک Trial ترتیبی، ساخت Problem و Optimizer و تولید TrialResult.
+6. **مرحله ۶ — ExperimentRunner**
+
+   اجرای چند Trial، ProcessPoolExecutor، Failure Isolation و ExperimentResult.
+7. **مرحله ۷ — Benchmark Environment**
+
+   اجرای Sphere و چند Benchmark استاندارد.
+8. **مرحله ۸ — Analysis**
+
+   بارگذاری، Audit، آمار توصیفی، آزمون‌های آماری و Convergence.
+9. **مرحله ۹ — Reporting**
+
+   نمودارها و Excel.
+10. **مرحله ۱۰ — HPO و Engineering**
+
+    توسعه Adapterهای اختصاصی بدون تغییر Core.
+
+## **معیار عبور از هر مرحله**
+
+در این پروژه صرفاً با نوشتن کد به مرحله بعد نمی‌رویم.
+
+هر مرحله باید:
+
+- تست مستقل داشته باشد.
+- خروجی واقعی قابل بررسی تولید کند.
+- با قراردادهای قبلی سازگار باشد.
+- در صورت نیاز روی Windows و Process Spawn آزمایش شود.
+- در صورت موفقیت، به‌عنوان بخش پایدار پروژه تثبیت شود.
+
+# **۳۰. جمع‌بندی نهایی**
+
+READY FOR IMPLEMENTATION
+
+**وضعیت معماری MHA Framework**
+
+- قراردادهای اصلی و فرعی تعریف شده‌اند.
+- Mealpy 3.0.3 موتور اصلی است.
+- اجرای موازی در سطح Trial طراحی شده است.
+- FE معیار اصلی بودجه است.
+- Problem و Algorithm مستقل هستند.
+- نتایج خام مستقل و استاندارد ذخیره می‌شوند.
+- Analysis از اجرای الگوریتم مستقل است.
+- Benchmark و HPO از طریق Adapter به Core متصل می‌شوند.
+- توسعه الگوریتم جدید نباید نیازمند تغییر Runner یا Storage باشد.
+- Repository هنوز ایجاد یا تغییر داده نشده است.
+
+**یک نکته انتقادی و مهم:** موفقیت این معماری در نهایت به یک معیار بستگی دارد: اگر فردا یک الگوریتم جدید Mealpy یا یک الگوریتم سفارشی مثل RLDE اضافه کنیم، باید بتوانیم صرفاً با ثبت کلاس و پارامترهای آن، همان Experiment را اجرا کنیم؛ بدون تغییر `execution.py`، `storage.py` یا `analysis.py`. این مهم‌ترین آزمون کیفیت طراحی ما خواهد بود.
+
+من پیشنهاد می‌کنم کدنویسی را از **مرحله ۱، Project Foundation** آغاز کنیم و ابتدا فقط ساختار پوشه‌ها، `pyproject.toml`، `requirements.txt` و قرارداد Config را پیاده‌سازی کنیم. سپس سراغ Core برویم.
+
+از اینجا به بعد این سند مرجع کار است؛ اگر در پیاده‌سازی با محدودیت واقعی Mealpy یا یک نقص علمی مواجه شویم، اصلاح باید مستند و با حفظ سازگاری نسخه‌ها انجام شود، نه با تغییر سلیقه‌ای قراردادها.
+
+مبنای مرجع: [FS-MHA-2026](https://github.com/iamBehzad/FS_MHA_2026?utm_source=chatgpt.com) و آزمایش‌های عملی انجام‌شده در طراحی چارچوب جدید.
