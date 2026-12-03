@@ -544,3 +544,263 @@ def test_algorithm_subset_excludes_unrelated_problems():
 
     assert result["summary"]["problem_count"] == 1
     assert result["summary"]["complete_problem_count"] == 1
+
+
+def make_protocol(
+    max_fe=100,
+    termination_policy="mealpy_native",
+    seed_policy="per_trial",
+    seed_control="mealpy_optimizer",
+    rng_policy="algorithm_dependent",
+    verification="verified",
+    epoch_limit=10,
+):
+    return {
+        "budget": {
+            "type": "function_evaluations",
+            "max_fe": max_fe,
+            "termination_policy": termination_policy,
+        },
+        "reproducibility": {
+            "seed_policy": seed_policy,
+            "seed_control": seed_control,
+            "rng_policy": rng_policy,
+            "verification": verification,
+        },
+        "epoch_limit": epoch_limit,
+    }
+
+
+def make_protocol_record(
+    algorithm_id,
+    problem_id="problem_1",
+    protocol=None,
+    seeds=None,
+    algorithm=None,
+):
+    record = make_record(
+        algorithm_id=algorithm_id,
+        problem_id=problem_id,
+        algorithm=algorithm or make_algorithm(
+            name=algorithm_id
+        ),
+    )
+
+    record["protocol"] = (
+        copy.deepcopy(protocol)
+        if protocol is not None
+        else None
+    )
+
+    record["seeds"] = (
+        list(seeds)
+        if seeds is not None
+        else None
+    )
+
+    return record
+
+
+def test_matching_protocols_and_seeds_are_eligible():
+    protocol = make_protocol()
+
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=protocol,
+            seeds=[1, 2, 3],
+        ),
+        make_protocol_record(
+            "algorithm_B",
+            protocol=protocol,
+            seeds=[1, 2, 3],
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["summary"]["complete_problem_count"] == 1
+    assert result["problem_eligibility"][0]["protocol_mismatch"] is False
+    assert result["problem_eligibility"][0]["seed_mismatch"] is False
+
+
+def test_different_budgets_exclude_problem_from_complete_matrix():
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=make_protocol(max_fe=100),
+            seeds=[1, 2, 3],
+        ),
+        make_protocol_record(
+            "algorithm_B",
+            protocol=make_protocol(max_fe=200),
+            seeds=[1, 2, 3],
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["fitness_matrix"]["problem_1"]["algorithm_A"] == 1.0
+    assert result["complete_matrix"] == {}
+
+    eligibility = result["problem_eligibility"][0]
+
+    assert eligibility["protocol_mismatch"] is True
+    assert any(
+        "incompatible" in reason
+        for reason in eligibility["reasons"]
+    )
+
+
+def test_different_reproducibility_policies_are_incompatible():
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=make_protocol(
+                rng_policy="algorithm_dependent"
+            ),
+            seeds=[1, 2, 3],
+        ),
+        make_protocol_record(
+            "algorithm_B",
+            protocol=make_protocol(
+                rng_policy="shared"
+            ),
+            seeds=[1, 2, 3],
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["complete_matrix"] == {}
+    assert result["problem_eligibility"][0]["protocol_mismatch"] is True
+
+
+def test_different_epoch_limits_are_incompatible():
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=make_protocol(epoch_limit=10),
+            seeds=[1, 2, 3],
+        ),
+        make_protocol_record(
+            "algorithm_B",
+            protocol=make_protocol(epoch_limit=20),
+            seeds=[1, 2, 3],
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["complete_matrix"] == {}
+    assert result["problem_eligibility"][0]["protocol_mismatch"] is True
+
+
+def test_different_seed_sets_exclude_problem_from_complete_matrix():
+    protocol = make_protocol()
+
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=protocol,
+            seeds=[1, 2, 3],
+        ),
+        make_protocol_record(
+            "algorithm_B",
+            protocol=protocol,
+            seeds=[1, 2, 4],
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["complete_matrix"] == {}
+    assert result["problem_eligibility"][0]["seed_mismatch"] is True
+
+
+def test_missing_protocol_in_one_algorithm_is_incompatible():
+    protocol = make_protocol()
+
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=protocol,
+            seeds=[1, 2, 3],
+        ),
+        make_protocol_record(
+            "algorithm_B",
+            protocol=None,
+            seeds=[1, 2, 3],
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["complete_matrix"] == {}
+    assert result["problem_eligibility"][0]["protocol_mismatch"] is True
+
+
+def test_legacy_records_without_protocol_remain_compatible():
+    aggregation = make_aggregation([
+        make_record(
+            algorithm_id="algorithm_A",
+        ),
+        make_record(
+            algorithm_id="algorithm_B",
+            algorithm=make_algorithm("ImprovedDE"),
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["summary"]["complete_problem_count"] == 1
+    assert result["complete_matrix"]["problem_1"] == {
+        "algorithm_A": 1.0,
+        "algorithm_B": 1.0,
+    }
+
+
+def test_execution_mode_does_not_affect_fitness_protocol():
+    protocol_a = make_protocol()
+    protocol_b = make_protocol()
+
+    # Execution mode and n_jobs are intentionally not part
+    # of the fitness-comparison protocol.
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=protocol_a,
+            seeds=[1, 2, 3],
+        ),
+        make_protocol_record(
+            "algorithm_B",
+            protocol=protocol_b,
+            seeds=[1, 2, 3],
+        ),
+    ])
+
+    result = ComparisonBuilder.build(aggregation)
+
+    assert result["summary"]["complete_problem_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "seeds",
+    [
+        [1, 2, -1],
+        [1, 2, 2],
+        [1, True, 3],
+        "1,2,3",
+    ],
+)
+def test_invalid_seed_sets_are_rejected(seeds):
+    aggregation = make_aggregation([
+        make_protocol_record(
+            "algorithm_A",
+            protocol=make_protocol(),
+            seeds=seeds,
+        ),
+    ])
+
+    with pytest.raises(ValueError, match="record.seeds"):
+        ComparisonBuilder.build(aggregation)

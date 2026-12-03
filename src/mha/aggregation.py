@@ -9,16 +9,19 @@ from typing import Any
 
 class ResultAggregator:
     """
-    Aggregate successful Trial results by algorithm and problem
-    configuration while preserving Experiment audit information.
+    Aggregate successful Trial results by complete algorithm and
+    problem identities while preserving Experiment audit information
+    and experiment-protocol compatibility.
 
     Aggregation rules:
-    - Algorithm configurations must match exactly.
-    - Problem configurations must match exactly.
+    - Complete algorithm and problem configurations define identities.
+    - Algorithm source and problem metadata are part of those identities.
     - Only successful Trials contribute to fitness statistics.
     - All valid Trial execution statuses are counted.
     - Incomplete Experiments may contribute their loaded valid Trials.
-    - Audit and loading information is preserved for traceability.
+    - Experiments with incompatible protocols are not silently merged.
+    - Seeds are collected across compatible Experiments.
+    - Audit and loading information is preserved.
     - Invalid Experiments are excluded and reported.
     """
 
@@ -32,7 +35,6 @@ class ResultAggregator:
     @staticmethod
     def _canonical_key(data: dict) -> str:
         """Create a deterministic key from JSON-compatible data."""
-
         try:
             return json.dumps(
                 data,
@@ -47,22 +49,13 @@ class ResultAggregator:
             ) from exc
 
     @staticmethod
-    def _require_mapping(
-        value: Any,
-        field_name: str,
-    ) -> dict:
+    def _require_mapping(value: Any, field_name: str) -> dict:
         if not isinstance(value, dict):
-            raise ValueError(
-                f"{field_name} must be a dictionary."
-            )
-
+            raise ValueError(f"{field_name} must be a dictionary.")
         return value
 
     @staticmethod
-    def _validate_non_negative_integer(
-        value: Any,
-        field_name: str,
-    ) -> int:
+    def _validate_non_negative_integer(value: Any, field_name: str) -> int:
         if (
             isinstance(value, bool)
             or not isinstance(value, int)
@@ -71,14 +64,10 @@ class ResultAggregator:
             raise ValueError(
                 f"{field_name} must be a non-negative integer."
             )
-
         return value
 
     @classmethod
-    def _algorithm_configuration(
-        cls,
-        metadata: dict,
-    ) -> dict:
+    def _algorithm_configuration(cls, metadata: dict) -> dict:
         algorithm = cls._require_mapping(
             metadata.get("algorithm"),
             "metadata.algorithm",
@@ -94,20 +83,21 @@ class ResultAggregator:
             "metadata.algorithm.parameters",
         )
 
-        required_fields = (
-            "name",
-            "module",
-            "class",
-        )
-
-        for field in required_fields:
+        for field in ("name", "module", "class"):
             value = algorithm.get(field)
-
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(
                     f"metadata.algorithm.{field} "
                     "must be a non-empty string."
                 )
+
+        source = algorithm.get("source")
+
+        if source is not None:
+            source = cls._require_mapping(
+                source,
+                "metadata.algorithm.source",
+            )
 
         return {
             "name": algorithm["name"],
@@ -115,13 +105,11 @@ class ResultAggregator:
             "class": algorithm["class"],
             "package": package,
             "parameters": parameters,
+            "source": source,
         }
 
     @classmethod
-    def _problem_configuration(
-        cls,
-        metadata: dict,
-    ) -> dict:
+    def _problem_configuration(cls, metadata: dict) -> dict:
         problem = cls._require_mapping(
             metadata.get("problem"),
             "metadata.problem",
@@ -143,7 +131,6 @@ class ResultAggregator:
 
         for field in ("name", "objective"):
             value = problem[field]
-
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(
                     f"metadata.problem.{field} "
@@ -151,14 +138,12 @@ class ResultAggregator:
                 )
 
         minmax = problem["minmax"]
-
         if minmax not in ("min", "max"):
             raise ValueError(
                 "metadata.problem.minmax must be 'min' or 'max'."
             )
 
         dimension = problem["dimension"]
-
         if (
             isinstance(dimension, bool)
             or not isinstance(dimension, int)
@@ -173,6 +158,12 @@ class ResultAggregator:
             "metadata.problem.bounds",
         )
 
+        problem_metadata = problem.get("metadata", {})
+        problem_metadata = cls._require_mapping(
+            problem_metadata,
+            "metadata.problem.metadata",
+        )
+
         return {
             "name": problem["name"],
             "category": problem.get("category"),
@@ -180,7 +171,108 @@ class ResultAggregator:
             "minmax": minmax,
             "dimension": dimension,
             "bounds": bounds,
+            "metadata": problem_metadata,
         }
+
+    @classmethod
+    def _experiment_protocol(cls, metadata: dict) -> dict:
+        """
+        Extract the protocol fields relevant to fitness comparison.
+
+        Execution mode and n_jobs are intentionally excluded:
+        sequential and parallel execution do not by themselves
+        change the fitness comparison protocol.
+
+        Seeds are kept separately because multiple Experiments
+        may contribute different portions of the same seed set.
+        """
+
+        budget = metadata.get("budget")
+        if budget is not None:
+            budget = cls._require_mapping(
+                budget,
+                "metadata.budget",
+            )
+            budget = {
+                "type": budget.get("type"),
+                "max_fe": budget.get("max_fe"),
+                "termination_policy": budget.get(
+                    "termination_policy"
+                ),
+            }
+
+        reproducibility = metadata.get("reproducibility")
+        if reproducibility is not None:
+            reproducibility = cls._require_mapping(
+                reproducibility,
+                "metadata.reproducibility",
+            )
+            reproducibility = dict(reproducibility)
+
+        algorithm = cls._require_mapping(
+            metadata.get("algorithm"),
+            "metadata.algorithm",
+        )
+        parameters = cls._require_mapping(
+            algorithm.get("parameters"),
+            "metadata.algorithm.parameters",
+        )
+
+        epoch_limit = parameters.get("epoch")
+
+        if epoch_limit is not None:
+            if (
+                isinstance(epoch_limit, bool)
+                or not isinstance(epoch_limit, int)
+                or epoch_limit < 1
+            ):
+                raise ValueError(
+                    "metadata.algorithm.parameters.epoch "
+                    "must be a positive integer when provided."
+                )
+
+        return {
+            "budget": budget,
+            "reproducibility": reproducibility,
+            "epoch_limit": epoch_limit,
+        }
+
+    @classmethod
+    def _experiment_seeds(cls, metadata: dict) -> list[int]:
+        trials = metadata.get("trials")
+
+        if trials is None:
+            return []
+
+        trials = cls._require_mapping(
+            trials,
+            "metadata.trials",
+        )
+
+        seeds = trials.get("seeds")
+
+        if seeds is None:
+            return []
+
+        if not isinstance(seeds, list):
+            raise ValueError(
+                "metadata.trials.seeds must be a list."
+            )
+
+        normalized = [
+            cls._validate_non_negative_integer(
+                seed,
+                "metadata.trials.seeds item",
+            )
+            for seed in seeds
+        ]
+
+        if len(normalized) != len(set(normalized)):
+            raise ValueError(
+                "metadata.trials.seeds must contain unique values."
+            )
+
+        return sorted(normalized)
 
     @classmethod
     def _experiment_quality(
@@ -189,13 +281,6 @@ class ResultAggregator:
         metadata: dict,
         loaded_trial_count: int,
     ) -> dict:
-        """
-        Extract expected Trial count and audit information.
-
-        A missing audit report does not invalidate the Experiment.
-        Its audit status is marked as unknown.
-        """
-
         audit = experiment.get("audit")
 
         if audit is not None:
@@ -204,38 +289,7 @@ class ResultAggregator:
                 "experiment.audit",
             )
 
-        metadata_trials = metadata.get("trials")
-        metadata_seeds = None
-
-        if metadata_trials is not None:
-            metadata_trials = cls._require_mapping(
-                metadata_trials,
-                "metadata.trials",
-            )
-
-            seeds = metadata_trials.get("seeds")
-
-            if not isinstance(seeds, list):
-                raise ValueError(
-                    "metadata.trials.seeds must be a list."
-                )
-
-            normalized_seeds = []
-
-            for seed in seeds:
-                normalized_seeds.append(
-                    cls._validate_non_negative_integer(
-                        seed,
-                        "metadata.trials.seeds item",
-                    )
-                )
-
-            if len(set(normalized_seeds)) != len(normalized_seeds):
-                raise ValueError(
-                    "metadata.trials.seeds must contain unique values."
-                )
-
-            metadata_seeds = normalized_seeds
+        metadata_seeds = cls._experiment_seeds(metadata)
 
         expected_count = None
 
@@ -244,15 +298,13 @@ class ResultAggregator:
                 audit["expected_trials"],
                 "audit.expected_trials",
             )
-
-        elif metadata_seeds is not None:
+        elif metadata.get("trials") is not None:
             expected_count = len(metadata_seeds)
 
         audit_status = None
 
         if audit is not None:
             is_complete = audit.get("is_complete")
-
             if isinstance(is_complete, bool):
                 audit_status = is_complete
 
@@ -264,21 +316,14 @@ class ResultAggregator:
             audit_warnings = audit.get("warnings", [])
 
             if not isinstance(audit_errors, list):
-                raise ValueError(
-                    "audit.errors must be a list."
-                )
+                raise ValueError("audit.errors must be a list.")
 
             if not isinstance(audit_warnings, list):
-                raise ValueError(
-                    "audit.warnings must be a list."
-                )
+                raise ValueError("audit.warnings must be a list.")
 
         load_errors = experiment.get("load_errors", [])
-
         if not isinstance(load_errors, list):
-            raise ValueError(
-                "experiment.load_errors must be a list."
-            )
+            raise ValueError("experiment.load_errors must be a list.")
 
         missing_seeds = (
             audit.get("missing_valid_trial_seeds", [])
@@ -300,7 +345,7 @@ class ResultAggregator:
 
         metadata_count_mismatch = (
             expected_count is not None
-            and metadata_seeds is not None
+            and metadata.get("trials") is not None
             and expected_count != len(metadata_seeds)
         )
 
@@ -314,44 +359,30 @@ class ResultAggregator:
             "load_errors": list(load_errors),
             "missing_valid_trial_seeds": list(missing_seeds),
             "metadata_audit_count_mismatch": metadata_count_mismatch,
+            "seeds": metadata_seeds,
         }
 
     @classmethod
     def _prepare_experiment(
         cls,
         experiment: dict,
-    ) -> tuple[dict, dict, list[tuple[str, float]], dict]:
-        """
-        Validate one loaded Experiment before aggregation.
-
-        Returns algorithm configuration, problem configuration,
-        validated (status, fitness) pairs, and quality information.
-        """
-
+    ) -> tuple[dict, dict, dict, list, dict]:
         metadata = cls._require_mapping(
             experiment.get("metadata"),
             "experiment.metadata",
         )
 
-        algorithm = cls._algorithm_configuration(
-            metadata
-        )
-
-        problem = cls._problem_configuration(
-            metadata
-        )
+        algorithm = cls._algorithm_configuration(metadata)
+        problem = cls._problem_configuration(metadata)
+        protocol = cls._experiment_protocol(metadata)
 
         trials = experiment.get("trials")
-
         if not isinstance(trials, list):
-            raise ValueError(
-                "experiment.trials must be a list."
-            )
+            raise ValueError("experiment.trials must be a list.")
 
         prepared_trials = []
 
         for index, trial in enumerate(trials):
-
             if not isinstance(trial, dict):
                 raise ValueError(
                     f"Trial at index {index} must be a dictionary."
@@ -363,7 +394,6 @@ class ResultAggregator:
             )
 
             status = execution.get("status")
-
             if status not in cls.TRIAL_STATUSES:
                 raise ValueError(
                     f"Trial at index {index} has an "
@@ -392,9 +422,7 @@ class ResultAggregator:
 
                 fitness = float(fitness)
 
-            prepared_trials.append(
-                (status, fitness)
-            )
+            prepared_trials.append((status, fitness))
 
         quality = cls._experiment_quality(
             experiment=experiment,
@@ -402,53 +430,33 @@ class ResultAggregator:
             loaded_trial_count=len(prepared_trials),
         )
 
-        return algorithm, problem, prepared_trials, quality
+        return algorithm, problem, protocol, prepared_trials, quality
 
     @classmethod
-    def aggregate_campaign(
-        cls,
-        campaign: dict,
-    ) -> dict:
-        """
-        Aggregate all valid Experiments in a loaded Campaign.
-
-        Incomplete Experiments can contribute their available
-        valid Trials. Their audit status remains visible in output.
-        """
-
+    def aggregate_campaign(cls, campaign: dict) -> dict:
         if not isinstance(campaign, dict):
-            raise TypeError(
-                "campaign must be a dictionary."
-            )
+            raise TypeError("campaign must be a dictionary.")
 
         campaign_id = campaign.get("campaign_id")
-
         if not isinstance(campaign_id, str) or not campaign_id.strip():
             raise ValueError(
                 "campaign.campaign_id must be a non-empty string."
             )
 
         experiments = campaign.get("experiments")
-
         if not isinstance(experiments, list):
-            raise ValueError(
-                "campaign.experiments must be a list."
-            )
+            raise ValueError("campaign.experiments must be a list.")
 
         groups = {}
         aggregation_errors = []
-
         accepted_experiment_count = 0
 
         for experiment in experiments:
-
             if not isinstance(experiment, dict):
-                aggregation_errors.append(
-                    {
-                        "experiment_id": None,
-                        "error": "Experiment record must be a dictionary.",
-                    }
-                )
+                aggregation_errors.append({
+                    "experiment_id": None,
+                    "error": "Experiment record must be a dictionary.",
+                })
                 continue
 
             experiment_id = experiment.get("experiment_id")
@@ -457,29 +465,36 @@ class ResultAggregator:
                 (
                     algorithm,
                     problem,
+                    protocol,
                     prepared_trials,
                     quality,
                 ) = cls._prepare_experiment(experiment)
 
-                algorithm_id = cls._canonical_key(
-                    algorithm
-                )
+                algorithm_id = cls._canonical_key(algorithm)
+                problem_id = cls._canonical_key(problem)
 
-                problem_id = cls._canonical_key(
-                    problem
-                )
+                protocol_id = cls._canonical_key(protocol)
 
-                group_key = (
-                    algorithm_id,
-                    problem_id,
-                )
+                group_key = (algorithm_id, problem_id)
 
-                if group_key not in groups:
+                existing_group = groups.get(group_key)
+
+                if existing_group is not None:
+                    if existing_group["protocol_id"] != protocol_id:
+                        raise ValueError(
+                            "Experiment protocol mismatch within the "
+                            "same algorithm/problem group. The Experiment "
+                            "was rejected to prevent silent aggregation."
+                        )
+
+                if existing_group is None:
                     groups[group_key] = {
                         "algorithm_id": algorithm_id,
                         "algorithm": algorithm,
                         "problem_id": problem_id,
                         "problem": problem,
+                        "protocol_id": protocol_id,
+                        "protocol": protocol,
                         "experiment_ids": [],
                         "experiment_quality": [],
                         "trial_counts": {
@@ -487,6 +502,7 @@ class ResultAggregator:
                             for status in cls.TRIAL_STATUSES
                         },
                         "successful_fitness": [],
+                        "seeds": set(),
                         "expected_trial_count": 0,
                         "expected_trial_count_known_experiments": 0,
                         "loaded_trial_count": 0,
@@ -497,34 +513,27 @@ class ResultAggregator:
 
                 group = groups[group_key]
 
-                group["experiment_ids"].append(
-                    experiment_id
-                )
+                group["experiment_ids"].append(experiment_id)
 
-                group["experiment_quality"].append(
-                    {
-                        "experiment_id": experiment_id,
-                        **quality,
-                    }
-                )
+                group["experiment_quality"].append({
+                    "experiment_id": experiment_id,
+                    **quality,
+                })
+
+                group["seeds"].update(quality["seeds"])
 
                 if quality["expected_trial_count"] is not None:
                     group["expected_trial_count"] += (
                         quality["expected_trial_count"]
                     )
-
                     group["expected_trial_count_known_experiments"] += 1
 
-                group["loaded_trial_count"] += (
-                    quality["loaded_trial_count"]
-                )
+                group["loaded_trial_count"] += quality["loaded_trial_count"]
 
                 if quality["audit_status"] == "complete":
                     group["complete_experiment_count"] += 1
-
                 elif quality["audit_status"] == "incomplete":
                     group["incomplete_experiment_count"] += 1
-
                 else:
                     group["unknown_audit_experiment_count"] += 1
 
@@ -532,27 +541,21 @@ class ResultAggregator:
                     group["trial_counts"][status] += 1
 
                     if status == "success":
-                        group["successful_fitness"].append(
-                            fitness
-                        )
+                        group["successful_fitness"].append(fitness)
 
                 accepted_experiment_count += 1
 
             except (TypeError, ValueError) as exc:
-                aggregation_errors.append(
-                    {
-                        "experiment_id": experiment_id,
-                        "error": str(exc),
-                    }
-                )
+                aggregation_errors.append({
+                    "experiment_id": experiment_id,
+                    "error": str(exc),
+                })
 
         records = []
 
         for group in groups.values():
-
-            fitness_values = group.pop(
-                "successful_fitness"
-            )
+            fitness_values = group.pop("successful_fitness")
+            group["seeds"] = sorted(group["seeds"])
 
             successful_count = len(fitness_values)
 
@@ -560,18 +563,12 @@ class ResultAggregator:
                 mean_fitness = fmean(fitness_values)
                 median_fitness = median(fitness_values)
 
-                best_fitness = (
-                    min(fitness_values)
-                    if group["problem"]["minmax"] == "min"
-                    else max(fitness_values)
-                )
-
-                worst_fitness = (
-                    max(fitness_values)
-                    if group["problem"]["minmax"] == "min"
-                    else min(fitness_values)
-                )
-
+                if group["problem"]["minmax"] == "min":
+                    best_fitness = min(fitness_values)
+                    worst_fitness = max(fitness_values)
+                else:
+                    best_fitness = max(fitness_values)
+                    worst_fitness = min(fitness_values)
             else:
                 mean_fitness = None
                 median_fitness = None
@@ -587,10 +584,7 @@ class ResultAggregator:
                 )
             )
 
-            group["successful_trial_count"] = (
-                successful_count
-            )
-
+            group["successful_trial_count"] = successful_count
             group["observed_trial_count"] = sum(
                 group["trial_counts"].values()
             )

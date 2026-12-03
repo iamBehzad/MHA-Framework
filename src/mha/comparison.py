@@ -276,6 +276,69 @@ class ComparisonBuilder:
         }
 
     
+
+    @classmethod
+    def _validate_protocol(
+        cls,
+        record: dict,
+    ) -> tuple[str | None, tuple[int, ...] | None]:
+        """
+        Validate the experiment protocol and seed set.
+
+        None means that the record does not contain protocol
+        information (legacy aggregation output).
+        """
+
+        protocol = record.get("protocol")
+
+        if protocol is None:
+            protocol_signature = None
+        else:
+            protocol = cls._require_mapping(
+                protocol,
+                "record.protocol",
+            )
+
+            protocol_signature = cls._canonical_identity(
+                protocol,
+                "record.protocol",
+            )
+
+        seeds = record.get("seeds")
+
+        if seeds is None:
+            seed_signature = None
+        else:
+            if not isinstance(seeds, list):
+                raise ValueError(
+                    "record.seeds must be a list or None."
+                )
+
+            normalized_seeds = []
+
+            for seed in seeds:
+                if (
+                    isinstance(seed, bool)
+                    or not isinstance(seed, int)
+                    or seed < 0
+                ):
+                    raise ValueError(
+                        "record.seeds must contain "
+                        "non-negative integers."
+                    )
+
+                normalized_seeds.append(seed)
+
+            if len(set(normalized_seeds)) != len(normalized_seeds):
+                raise ValueError(
+                    "record.seeds must contain unique values."
+                )
+
+            seed_signature = tuple(sorted(normalized_seeds))
+
+        return protocol_signature, seed_signature
+
+    
     
     
     @classmethod
@@ -322,6 +385,10 @@ class ComparisonBuilder:
         audit_quality = cls._group_audit_quality(
             record
         )
+        
+        protocol_signature, seed_signature = (
+            cls._validate_protocol(record)
+        )
 
         return {
             "algorithm_id": algorithm_id,
@@ -331,6 +398,8 @@ class ComparisonBuilder:
             "fitness": fitness,
             "successful_trial_count": successful_count,
             "audit_quality": audit_quality,
+            "protocol_signature": protocol_signature,
+            "seed_signature": seed_signature,
         }
 
     @classmethod
@@ -524,6 +593,8 @@ class ComparisonBuilder:
         incomplete_problem_ids = []
 
         for problem_id in selected_problem_ids:
+            protocol_signatures = {}
+            seed_signatures = {}
             row = {}
             missing_algorithms = []
             algorithms_without_success = []
@@ -542,6 +613,14 @@ class ComparisonBuilder:
 
                 row[algorithm_id] = record["fitness"]
 
+                protocol_signatures[algorithm_id] = (
+                    record["protocol_signature"]
+                )
+
+                seed_signatures[algorithm_id] = (
+                    record["seed_signature"]
+                )
+                
                 if record["successful_trial_count"] == 0:
                     algorithms_without_success.append(
                         algorithm_id
@@ -556,8 +635,31 @@ class ComparisonBuilder:
                         algorithm_id
                     )
 
-            fitness_matrix[problem_id] = row
+            protocol_mismatch = False
+            seed_mismatch = False
 
+            if len(protocol_signatures) == len(selected_algorithm_ids):
+                protocol_values = list(
+                    protocol_signatures.values()
+                )
+
+                if any(value is not None for value in protocol_values):
+                    protocol_mismatch = (
+                        any(value is None for value in protocol_values)
+                        or len(set(protocol_values)) > 1
+                    )
+
+            if len(seed_signatures) == len(selected_algorithm_ids):
+                seed_values = list(seed_signatures.values())
+
+                if any(value is not None for value in seed_values):
+                    seed_mismatch = (
+                        any(value is None for value in seed_values)
+                        or len(set(seed_values)) > 1
+                    )
+
+            fitness_matrix[problem_id] = row
+            
             reasons = []
 
             if missing_algorithms:
@@ -576,6 +678,17 @@ class ComparisonBuilder:
                 reasons.append(
                     "One or more selected algorithms contain "
                     "incomplete, unknown, or unclean Experiment audits."
+                )
+
+            if protocol_mismatch:
+                reasons.append(
+                    "Selected algorithms use incompatible "
+                    "experiment protocols."
+                )
+
+            if seed_mismatch:
+                reasons.append(
+                    "Selected algorithms use different Trial seed sets."
                 )
 
             is_complete = not reasons
@@ -599,6 +712,8 @@ class ComparisonBuilder:
                     ),
                     "algorithm_quality": algorithm_quality,
                     "reasons": reasons,
+                    "protocol_mismatch": protocol_mismatch,
+                    "seed_mismatch": seed_mismatch,
                 }
             )
 

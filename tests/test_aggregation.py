@@ -430,3 +430,285 @@ def test_metadata_audit_expected_count_mismatch_is_reported():
 
     assert quality["expected_trial_count"] == 4
     assert quality["metadata_audit_count_mismatch"] is True
+
+
+
+def test_algorithm_source_is_part_of_algorithm_identity():
+    metadata_a = make_metadata(seeds=[1])
+    metadata_b = make_metadata(seeds=[2])
+
+    metadata_a["algorithm"]["source"] = {
+        "type": "git",
+        "repository": "repo-a",
+        "commit": "abc123",
+        "version": None,
+    }
+    metadata_b["algorithm"]["source"] = {
+        "type": "git",
+        "repository": "repo-a",
+        "commit": "def456",
+        "version": None,
+    }
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata_a,
+            ),
+            make_experiment(
+                "exp_b",
+                [make_trial(2, fitness=2.0)],
+                metadata=metadata_b,
+            ),
+        ])
+    )
+
+    assert result["summary"]["group_count"] == 2
+
+
+def test_problem_metadata_is_part_of_problem_identity():
+    metadata_a = make_metadata(seeds=[1])
+    metadata_b = make_metadata(seeds=[2])
+
+    metadata_a["problem"]["metadata"] = {
+        "provider": "provider_a",
+        "version": "1.0",
+    }
+    metadata_b["problem"]["metadata"] = {
+        "provider": "provider_a",
+        "version": "2.0",
+    }
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata_a,
+            ),
+            make_experiment(
+                "exp_b",
+                [make_trial(2, fitness=2.0)],
+                metadata=metadata_b,
+            ),
+        ])
+    )
+
+    assert result["summary"]["group_count"] == 2
+
+
+def test_source_none_is_preserved_in_algorithm_identity():
+    metadata = make_metadata(seeds=[1])
+    metadata["algorithm"]["source"] = None
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata,
+            )
+        ])
+    )
+
+    assert result["records"][0]["algorithm"]["source"] is None
+
+
+def test_problem_metadata_empty_dictionary_is_preserved():
+    metadata = make_metadata(seeds=[1])
+    metadata["problem"]["metadata"] = {}
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata,
+            )
+        ])
+    )
+
+    assert result["records"][0]["problem"]["metadata"] == {}
+
+
+def test_protocol_is_preserved_in_aggregation_record():
+    metadata = make_metadata(seeds=[1, 2])
+    metadata["budget"] = {
+        "type": "function_evaluations",
+        "max_fe": 100,
+        "termination_policy": "mealpy_native",
+    }
+    metadata["reproducibility"] = {
+        "seed_policy": "per_trial",
+        "seed_control": "mealpy_optimizer",
+        "rng_policy": "algorithm_dependent",
+        "verification": "verified",
+    }
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [
+                    make_trial(1, fitness=1.0),
+                    make_trial(2, fitness=2.0),
+                ],
+                metadata=metadata,
+            )
+        ])
+    )
+
+    record = result["records"][0]
+
+    assert record["protocol"]["budget"]["max_fe"] == 100
+    assert record["protocol"]["epoch_limit"] == 10
+    assert record["protocol"]["reproducibility"]["verification"] == "verified"
+    assert record["seeds"] == [1, 2]
+    assert isinstance(record["protocol_id"], str)
+
+
+def test_different_seeds_can_be_aggregated_within_same_protocol():
+    metadata_a = make_metadata(seeds=[1])
+    metadata_b = make_metadata(seeds=[2])
+
+    for metadata in (metadata_a, metadata_b):
+        metadata["budget"] = {
+            "type": "function_evaluations",
+            "max_fe": 100,
+            "termination_policy": "mealpy_native",
+        }
+        metadata["reproducibility"] = {
+            "seed_policy": "per_trial",
+            "seed_control": "mealpy_optimizer",
+            "rng_policy": "algorithm_dependent",
+            "verification": "verified",
+        }
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata_a,
+            ),
+            make_experiment(
+                "exp_b",
+                [make_trial(2, fitness=3.0)],
+                metadata=metadata_b,
+            ),
+        ])
+    )
+
+    assert result["summary"]["group_count"] == 1
+
+    record = result["records"][0]
+    assert record["seeds"] == [1, 2]
+    assert record["successful_trial_count"] == 2
+    assert record["mean_fitness"] == pytest.approx(2.0)
+
+
+def test_protocol_mismatch_rejects_later_experiment():
+    metadata_a = make_metadata(seeds=[1])
+    metadata_b = make_metadata(seeds=[2])
+
+    metadata_a["budget"] = {
+        "type": "function_evaluations",
+        "max_fe": 100,
+        "termination_policy": "mealpy_native",
+    }
+    metadata_b["budget"] = {
+        "type": "function_evaluations",
+        "max_fe": 200,
+        "termination_policy": "mealpy_native",
+    }
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata_a,
+            ),
+            make_experiment(
+                "exp_b",
+                [make_trial(2, fitness=2.0)],
+                metadata=metadata_b,
+            ),
+        ])
+    )
+
+    assert result["summary"]["accepted_experiments"] == 1
+    assert result["summary"]["rejected_experiments"] == 1
+    assert result["summary"]["group_count"] == 1
+
+    assert result["aggregation_errors"][0]["experiment_id"] == "exp_b"
+    assert "protocol mismatch" in result["aggregation_errors"][0]["error"].lower()
+
+
+def test_reproducibility_mismatch_rejects_later_experiment():
+    metadata_a = make_metadata(seeds=[1])
+    metadata_b = make_metadata(seeds=[2])
+
+    metadata_a["reproducibility"] = {
+        "seed_policy": "per_trial",
+        "seed_control": "mealpy_optimizer",
+        "rng_policy": "algorithm_dependent",
+        "verification": "verified",
+    }
+    metadata_b["reproducibility"] = {
+        "seed_policy": "per_trial",
+        "seed_control": "mealpy_optimizer",
+        "rng_policy": "algorithm_dependent",
+        "verification": "not_verified",
+    }
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata_a,
+            ),
+            make_experiment(
+                "exp_b",
+                [make_trial(2, fitness=2.0)],
+                metadata=metadata_b,
+            ),
+        ])
+    )
+
+    assert result["summary"]["accepted_experiments"] == 1
+    assert result["summary"]["rejected_experiments"] == 1
+
+
+def test_epoch_mismatch_rejects_later_experiment():
+    metadata_a = make_metadata(
+        parameters={"epoch": 10, "pop_size": 5},
+        seeds=[1],
+    )
+    metadata_b = make_metadata(
+        parameters={"epoch": 20, "pop_size": 5},
+        seeds=[2],
+    )
+
+    result = ResultAggregator.aggregate_campaign(
+        make_campaign([
+            make_experiment(
+                "exp_a",
+                [make_trial(1, fitness=1.0)],
+                metadata=metadata_a,
+            ),
+            make_experiment(
+                "exp_b",
+                [make_trial(2, fitness=2.0)],
+                metadata=metadata_b,
+            ),
+        ])
+    )
+
+    # Different epoch values already imply different algorithm identities.
+    # Therefore both are retained as separate groups.
+    assert result["summary"]["accepted_experiments"] == 2
+    assert result["summary"]["group_count"] == 2
