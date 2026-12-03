@@ -268,8 +268,16 @@ class _ENOPPYObjective:
                 "exactly one value."
             )
 
+        value = values.reshape(-1)[0]
+
+        if isinstance(value, (bool, np.bool_)):
+            raise TypeError(
+                "ENOPPY evaluation result must contain "
+                "one numeric value, not a boolean."
+            )
+
         try:
-            objective_value = float(values.reshape(-1)[0])
+            objective_value = float(value)
 
         except (TypeError, ValueError, OverflowError) as exc:
             raise TypeError(
@@ -284,6 +292,7 @@ class _ENOPPYObjective:
             )
 
         return objective_value
+
 
 
 def enoppy_problem_factory(

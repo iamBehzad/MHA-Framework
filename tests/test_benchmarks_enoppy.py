@@ -29,6 +29,7 @@ class FakeEngineer:
         return result
 
 
+
 # ---------------------------------------------------------------------
 # Fake ENOPPY engineering problems
 # ---------------------------------------------------------------------
@@ -110,6 +111,14 @@ class FakeNonFiniteProblem(FakeSpringProblem):
         return np.array([np.inf])
 
 
+
+class FakeBooleanOutputProblem(FakeSpringProblem):
+
+    def evaluate(self, solution):
+        self.n_fe += 1
+        return np.array([True])
+    
+    
 # ---------------------------------------------------------------------
 # Test context
 # ---------------------------------------------------------------------
@@ -171,6 +180,7 @@ def fake_enoppy(monkeypatch):
         FakeUnconstrainedProblem=FakeUnconstrainedProblem,
         FakeInvalidOutputProblem=FakeInvalidOutputProblem,
         FakeNonFiniteProblem=FakeNonFiniteProblem,
+        FakeBooleanOutputProblem=FakeBooleanOutputProblem,
     )
 
     monkeypatch.setattr(
@@ -444,6 +454,8 @@ def test_enoppy_factory_rejects_invalid_penalty_policy(fake_enoppy):
         enoppy_problem_factory(context, tracker)
 
 
+
+
 # ---------------------------------------------------------------------
 # Dimension, objective, bounds and optimization direction
 # ---------------------------------------------------------------------
@@ -598,6 +610,30 @@ def test_enoppy_factory_rejects_non_finite_evaluation_output(fake_enoppy):
     assert tracker.convergence == []
 
 
+def test_enoppy_factory_rejects_boolean_evaluation_output(fake_enoppy):
+
+    tracker = EvaluationTracker(None, "min")
+
+    context = make_context(
+        problem_class="FakeBooleanOutputProblem",
+    )
+
+    problem = enoppy_problem_factory(
+        context,
+        tracker,
+    )
+
+    with pytest.raises(
+        TypeError,
+        match="not a boolean",
+    ):
+        problem.obj_func(
+            np.array([1.0, 2.0, 3.0])
+        )
+
+    assert tracker.fe_count == 1
+    assert tracker.convergence == []
+
 # ---------------------------------------------------------------------
 # Multiprocessing compatibility
 # ---------------------------------------------------------------------
@@ -611,3 +647,27 @@ def test_enoppy_factory_is_picklable():
     restored = pickle.loads(serialized)
 
     assert restored is enoppy_problem_factory
+
+
+def test_enoppy_objective_is_picklable(fake_enoppy):
+
+    tracker = EvaluationTracker(None, "min")
+
+    problem = enoppy_problem_factory(
+        make_context(),
+        tracker,
+    )
+
+    original_objective = tracker.objective_function
+
+    serialized = pickle.dumps(original_objective)
+    restored = pickle.loads(serialized)
+
+    solution = np.array([1.0, 2.0, 3.0])
+
+    original_result = original_objective(solution)
+    restored_result = restored(solution)
+
+    assert restored_result == pytest.approx(original_result)
+
+    assert restored.benchmark is not original_objective.benchmark
