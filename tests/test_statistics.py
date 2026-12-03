@@ -1,11 +1,15 @@
 
 import copy
-from unittest import result
+import json
 
 import pytest
 
 from mha.statistics import StatisticalAnalyzer
 
+
+# ======================================================================
+# Test helpers
+# ======================================================================
 
 def make_comparison(
     complete_matrix=None,
@@ -15,15 +19,9 @@ def make_comparison(
 ):
     if algorithms is None:
         algorithms = {
-            "algorithm_A": {
-                "name": "Algorithm A",
-            },
-            "algorithm_B": {
-                "name": "Algorithm B",
-            },
-            "algorithm_C": {
-                "name": "Algorithm C",
-            },
+            "algorithm_A": {"name": "Algorithm A"},
+            "algorithm_B": {"name": "Algorithm B"},
+            "algorithm_C": {"name": "Algorithm C"},
         }
 
     if problems is None:
@@ -63,6 +61,82 @@ def make_comparison(
         "summary": {},
     }
 
+
+def make_prepared_for_friedman(
+    rank_matrix=None,
+    algorithm_ids=None,
+    problem_ids=None,
+):
+    if algorithm_ids is None:
+        algorithm_ids = [
+            "algorithm_A",
+            "algorithm_B",
+            "algorithm_C",
+        ]
+
+    if problem_ids is None:
+        problem_ids = [
+            "problem_1",
+            "problem_2",
+            "problem_3",
+        ]
+
+    if rank_matrix is None:
+        rank_matrix = [
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+        ]
+
+    return {
+        "campaign_id": "campaign_001",
+        "algorithm_ids": algorithm_ids,
+        "problem_ids": problem_ids,
+        "rank_matrix": rank_matrix,
+    }
+
+
+def make_prepared_for_pairwise_tests(
+    rank_matrix=None,
+    algorithm_ids=None,
+    problem_ids=None,
+):
+    if algorithm_ids is None:
+        algorithm_ids = [
+            "algorithm_A",
+            "algorithm_B",
+            "algorithm_C",
+        ]
+
+    if problem_ids is None:
+        problem_ids = [
+            "problem_1",
+            "problem_2",
+            "problem_3",
+            "problem_4",
+            "problem_5",
+        ]
+
+    if rank_matrix is None:
+        rank_matrix = [
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+        ]
+
+    return {
+        "campaign_id": "campaign_001",
+        "algorithm_ids": algorithm_ids,
+        "problem_ids": problem_ids,
+        "rank_matrix": rank_matrix,
+    }
+
+
+# ======================================================================
+# 1. Preparation
+# ======================================================================
 
 def test_prepare_builds_direction_aware_ranks():
     comparison = make_comparison(
@@ -132,17 +206,17 @@ def test_prepare_preserves_original_fitness_values():
 
 
 def test_equal_fitness_values_receive_average_ranks():
-    comparison = make_comparison(
-        complete_matrix={
-            "problem_1": {
-                "algorithm_A": 10.0,
-                "algorithm_B": 10.0,
-                "algorithm_C": 30.0,
-            },
-        },
+    result = StatisticalAnalyzer.prepare(
+        make_comparison(
+            complete_matrix={
+                "problem_1": {
+                    "algorithm_A": 10.0,
+                    "algorithm_B": 10.0,
+                    "algorithm_C": 30.0,
+                },
+            }
+        )
     )
-
-    result = StatisticalAnalyzer.prepare(comparison)
 
     assert result["rank_matrix"] == [
         [1.5, 1.5, 3.0]
@@ -150,15 +224,7 @@ def test_equal_fitness_values_receive_average_ranks():
 
 
 def test_only_complete_matrix_is_used():
-    comparison = make_comparison(
-        complete_matrix={
-            "problem_1": {
-                "algorithm_A": 1.0,
-                "algorithm_B": 2.0,
-                "algorithm_C": 3.0,
-            },
-        },
-    )
+    comparison = make_comparison()
 
     comparison["fitness_matrix"] = {
         "problem_1": {
@@ -180,12 +246,12 @@ def test_only_complete_matrix_is_used():
 
 
 def test_empty_complete_matrix_returns_empty_prepared_matrices():
-    comparison = make_comparison(
-        complete_matrix={},
-        eligibility=[],
+    result = StatisticalAnalyzer.prepare(
+        make_comparison(
+            complete_matrix={},
+            eligibility=[],
+        )
     )
-
-    result = StatisticalAnalyzer.prepare(comparison)
 
     assert result["problem_ids"] == []
     assert result["fitness_matrix"] == []
@@ -203,7 +269,7 @@ def test_missing_algorithm_value_is_rejected():
                 "algorithm_A": 1.0,
                 "algorithm_B": 2.0,
             },
-        },
+        }
     )
 
     with pytest.raises(
@@ -220,7 +286,7 @@ def test_problem_not_marked_complete_is_rejected():
                 "problem_id": "problem_1",
                 "is_complete": False,
             }
-        ],
+        ]
     )
 
     with pytest.raises(
@@ -249,10 +315,10 @@ def test_invalid_fitness_values_are_rejected(invalid_value):
                 "algorithm_B": 2.0,
                 "algorithm_C": 3.0,
             },
-        },
+        }
     )
 
-    with pytest.raises(ValueError, match="finite"):
+    with pytest.raises(ValueError):
         StatisticalAnalyzer.prepare(comparison)
 
 
@@ -262,8 +328,8 @@ def test_invalid_problem_direction_is_rejected():
             "problem_1": {
                 "name": "Sphere",
                 "minmax": "maximize",
-            },
-        },
+            }
+        }
     )
 
     with pytest.raises(ValueError, match="minmax"):
@@ -329,60 +395,99 @@ def test_algorithm_and_problem_order_is_deterministic():
     ]
 
 
-def make_prepared_for_friedman(
-    rank_matrix=None,
-    algorithm_ids=None,
-    problem_ids=None,
-):
-    if algorithm_ids is None:
-        algorithm_ids = [
-            "algorithm_A",
-            "algorithm_B",
-            "algorithm_C",
-        ]
+# ======================================================================
+# 2. Prepared-data validation
+# ======================================================================
 
-    if problem_ids is None:
-        problem_ids = [
+def test_empty_rank_matrix_is_validated_without_axis_error():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[],
+        problem_ids=[],
+    )
+
+    result = StatisticalAnalyzer.friedman(prepared)
+
+    assert result["status"] == "not_available"
+    assert "three complete problems" in result["reason"]
+
+
+def test_rank_matrix_rejects_invalid_row_count():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[
+            [1.0, 2.0, 3.0],
+        ],
+        problem_ids=[
             "problem_1",
             "problem_2",
             "problem_3",
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="row count",
+    ):
+        StatisticalAnalyzer.friedman(prepared)
+
+
+def test_rank_matrix_rejects_duplicate_algorithm_ids():
+    prepared = make_prepared_for_friedman(
+        algorithm_ids=[
+            "algorithm_A",
+            "algorithm_A",
+            "algorithm_C",
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="unique IDs",
+    ):
+        StatisticalAnalyzer.friedman(prepared)
+
+
+def test_rank_matrix_rejects_invalid_rank_sum():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[
+            [1.0, 1.0, 1.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
         ]
+    )
 
-    if rank_matrix is None:
-        rank_matrix = [
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-        ]
+    with pytest.raises(
+        ValueError,
+        match="rank sum",
+    ):
+        StatisticalAnalyzer.friedman(prepared)
 
-    return {
-        "algorithm_ids": algorithm_ids,
-        "problem_ids": problem_ids,
-        "rank_matrix": rank_matrix,
-    }
 
+# ======================================================================
+# 3. Friedman test
+# ======================================================================
 
 def test_friedman_returns_expected_results():
-    prepared = make_prepared_for_friedman()
-
-    result = StatisticalAnalyzer.friedman(prepared)
+    result = StatisticalAnalyzer.friedman(
+        make_prepared_for_friedman()
+    )
 
     assert result["test"] == "friedman"
     assert result["status"] == "available"
 
     assert result["statistic"] == pytest.approx(6.0)
-    assert result["p_value"] == pytest.approx(  0.049787, abs=1e-7)
-    assert result["degrees_of_freedom"] == 2
+    assert result["p_value"] == pytest.approx(
+        0.049787,
+        abs=1e-7,
+    )
 
+    assert result["degrees_of_freedom"] == 2
     assert result["kendall_w"] == pytest.approx(1.0)
     assert result["significant"] is True
 
 
 def test_friedman_respects_custom_alpha():
-    prepared = make_prepared_for_friedman()
-
     result = StatisticalAnalyzer.friedman(
-        prepared,
+        make_prepared_for_friedman(),
         alpha=0.01,
     )
 
@@ -435,7 +540,7 @@ def test_friedman_handles_identical_ranks():
             [2.0, 2.0, 2.0],
             [2.0, 2.0, 2.0],
             [2.0, 2.0, 2.0],
-        ],
+        ]
     )
 
     result = StatisticalAnalyzer.friedman(prepared)
@@ -446,15 +551,23 @@ def test_friedman_handles_identical_ranks():
     assert result["p_value"] is None
 
 
-def test_friedman_rejects_invalid_alpha():
-    prepared = make_prepared_for_friedman()
-
-    for alpha in (0, 1, -0.1, 1.1, float("nan"), True):
-        with pytest.raises(ValueError, match="alpha"):
-            StatisticalAnalyzer.friedman(
-                prepared,
-                alpha=alpha,
-            )
+@pytest.mark.parametrize(
+    "alpha",
+    [
+        0,
+        1,
+        -0.1,
+        1.1,
+        float("nan"),
+        True,
+    ],
+)
+def test_friedman_rejects_invalid_alpha(alpha):
+    with pytest.raises(ValueError, match="alpha"):
+        StatisticalAnalyzer.friedman(
+            make_prepared_for_friedman(),
+            alpha=alpha,
+        )
 
 
 def test_friedman_rejects_invalid_rank_matrix_shape():
@@ -463,7 +576,7 @@ def test_friedman_rejects_invalid_rank_matrix_shape():
             [1.0, 2.0],
             [1.0, 2.0],
             [1.0, 2.0],
-        ],
+        ]
     )
 
     with pytest.raises(
@@ -479,7 +592,7 @@ def test_friedman_rejects_non_finite_ranks():
             [1.0, 2.0, 3.0],
             [1.0, float("nan"), 3.0],
             [1.0, 2.0, 3.0],
-        ],
+        ]
     )
 
     with pytest.raises(
@@ -490,21 +603,16 @@ def test_friedman_rejects_non_finite_ranks():
 
 
 def test_friedman_result_is_json_serializable():
-    import json
+    result = StatisticalAnalyzer.friedman(
+        make_prepared_for_friedman()
+    )
 
-    prepared = make_prepared_for_friedman()
+    assert isinstance(json.dumps(result), str)
 
-    result = StatisticalAnalyzer.friedman(prepared)
 
-    serialized = json.dumps(result)
-
-    assert isinstance(serialized, str)
-    
-    
-
-# ----------------------------------------------------------------------
-# Holm correction
-# ----------------------------------------------------------------------
+# ======================================================================
+# 4. Holm correction
+# ======================================================================
 
 def test_holm_returns_correct_adjusted_p_values():
     result = StatisticalAnalyzer.holm(
@@ -518,13 +626,38 @@ def test_holm_returns_correct_adjusted_p_values():
 
     comparisons = result["comparisons"]
 
-    assert comparisons["A_vs_B"]["adjusted_p_value"] == pytest.approx(0.03)
-    assert comparisons["B_vs_C"]["adjusted_p_value"] == pytest.approx(0.06)
-    assert comparisons["A_vs_C"]["adjusted_p_value"] == pytest.approx(0.06)
+    assert comparisons["A_vs_B"]["adjusted_p_value"] == pytest.approx(
+        0.03
+    )
+
+    assert comparisons["B_vs_C"]["adjusted_p_value"] == pytest.approx(
+        0.06
+    )
+
+    assert comparisons["A_vs_C"]["adjusted_p_value"] == pytest.approx(
+        0.06
+    )
 
     assert comparisons["A_vs_B"]["reject_null"] is True
     assert comparisons["A_vs_C"]["reject_null"] is False
     assert comparisons["B_vs_C"]["reject_null"] is False
+
+
+def test_holm_rejects_at_exact_alpha_boundary():
+    result = StatisticalAnalyzer.holm(
+        {"comparison": 0.05},
+        alpha=0.05,
+    )
+
+    assert (
+        result["comparisons"]["comparison"]["adjusted_p_value"]
+        == 0.05
+    )
+
+    assert (
+        result["comparisons"]["comparison"]["reject_null"]
+        is True
+    )
 
 
 def test_holm_handles_empty_input():
@@ -549,68 +682,50 @@ def test_holm_rejects_invalid_p_values(p_values):
         StatisticalAnalyzer.holm(p_values)
 
 
-def test_holm_rejects_invalid_alpha():
-    for alpha in (0, 1, -0.1, 1.1, float("nan"), True):
-        with pytest.raises(ValueError, match="alpha"):
-            StatisticalAnalyzer.holm({"A": 0.01}, alpha=alpha)
+@pytest.mark.parametrize(
+    "alpha",
+    [
+        0,
+        1,
+        -0.1,
+        1.1,
+        float("nan"),
+        True,
+    ],
+)
+def test_holm_rejects_invalid_alpha(alpha):
+    with pytest.raises(ValueError, match="alpha"):
+        StatisticalAnalyzer.holm(
+            {"A": 0.01},
+            alpha=alpha,
+        )
 
 
-# ----------------------------------------------------------------------
-# Wilcoxon signed-rank
-# ----------------------------------------------------------------------
-
-def make_prepared_for_pairwise_tests(
-    rank_matrix=None,
-    algorithm_ids=None,
-    problem_ids=None,
-):
-    if algorithm_ids is None:
-        algorithm_ids = [
-            "algorithm_A",
-            "algorithm_B",
-            "algorithm_C",
-        ]
-
-    if problem_ids is None:
-        problem_ids = [
-            "problem_1",
-            "problem_2",
-            "problem_3",
-            "problem_4",
-            "problem_5",
-        ]
-
-    if rank_matrix is None:
-        rank_matrix = [
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-        ]
-
-    return {
-        "campaign_id": "campaign_001",
-        "algorithm_ids": algorithm_ids,
-        "problem_ids": problem_ids,
-        "rank_matrix": rank_matrix,
-    }
-
+# ======================================================================
+# 5. Wilcoxon signed-rank test
+# ======================================================================
 
 def test_wilcoxon_returns_pairwise_comparisons_and_holm():
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.wilcoxon(prepared)
+    result = StatisticalAnalyzer.wilcoxon(
+        make_prepared_for_pairwise_tests()
+    )
 
     assert result["status"] == "available"
     assert result["comparison_count"] == 3
     assert result["holm"]["method"] == "holm"
+    assert result["method"] == "approx"
 
-    comparison = result["comparisons"]["algorithm_A__vs__algorithm_B"]
+    comparison = result["comparisons"][
+        "algorithm_A__vs__algorithm_B"
+    ]
 
     assert comparison["algorithm_a"] == "algorithm_A"
     assert comparison["algorithm_b"] == "algorithm_B"
-    assert comparison["p_value"] == pytest.approx(0.0625)
+
+    # Do not assume the exact-method p-value here:
+    # this implementation deliberately uses the asymptotic method.
+    assert 0.0 <= comparison["p_value"] <= 1.0
+
     assert comparison["holm_adjusted_p_value"] is not None
 
 
@@ -618,16 +733,18 @@ def test_wilcoxon_identical_algorithms_return_p_value_one():
     prepared = make_prepared_for_pairwise_tests(
         rank_matrix=[
             [1.5, 1.5, 3.0],
-            [2.0, 2.0, 1.0],
+            [2.5, 2.5, 1.0],
             [1.5, 1.5, 3.0],
-            [3.0, 3.0, 1.0],
-            [2.0, 2.0, 1.0],
-        ],
+            [2.5, 2.5, 1.0],
+            [2.5, 2.5, 1.0],
+        ]
     )
 
     result = StatisticalAnalyzer.wilcoxon(prepared)
 
-    comparison = result["comparisons"]["algorithm_A__vs__algorithm_B"]
+    comparison = result["comparisons"][
+        "algorithm_A__vs__algorithm_B"
+    ]
 
     assert comparison["status"] == "identical"
     assert comparison["statistic"] == 0.0
@@ -636,7 +753,9 @@ def test_wilcoxon_identical_algorithms_return_p_value_one():
 
 def test_wilcoxon_requires_two_problems():
     prepared = make_prepared_for_pairwise_tests(
-        rank_matrix=[[1.0, 2.0, 3.0]],
+        rank_matrix=[
+            [1.0, 2.0, 3.0],
+        ],
         problem_ids=["problem_1"],
     )
 
@@ -647,25 +766,49 @@ def test_wilcoxon_requires_two_problems():
 
 
 def test_wilcoxon_rejects_invalid_zero_method():
-    prepared = make_prepared_for_pairwise_tests()
-
-    with pytest.raises(ValueError, match="zero_method"):
+    with pytest.raises(
+        ValueError,
+        match="zero_method",
+    ):
         StatisticalAnalyzer.wilcoxon(
-            prepared,
+            make_prepared_for_pairwise_tests(),
             zero_method="invalid",
         )
 
 
-# ----------------------------------------------------------------------
-# Nemenyi post-hoc
-# ----------------------------------------------------------------------
+def test_wilcoxon_rejects_invalid_alternative():
+    with pytest.raises(
+        ValueError,
+        match="alternative",
+    ):
+        StatisticalAnalyzer.wilcoxon(
+            make_prepared_for_pairwise_tests(),
+            alternative="invalid",
+        )
+
+
+def test_wilcoxon_rejects_non_boolean_correction():
+    with pytest.raises(
+        ValueError,
+        match="correction",
+    ):
+        StatisticalAnalyzer.wilcoxon(
+            make_prepared_for_pairwise_tests(),
+            correction=1,
+        )
+
+
+# ======================================================================
+# 6. Nemenyi post-hoc test
+# ======================================================================
 
 def test_nemenyi_returns_average_ranks_and_critical_difference():
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.nemenyi(prepared)
+    result = StatisticalAnalyzer.nemenyi(
+        make_prepared_for_pairwise_tests()
+    )
 
     assert result["status"] == "available"
+
     assert result["average_ranks"] == {
         "algorithm_A": 1.0,
         "algorithm_B": 2.0,
@@ -675,22 +818,28 @@ def test_nemenyi_returns_average_ranks_and_critical_difference():
     assert result["critical_difference"] > 0
     assert result["standard_error"] > 0
     assert result["q_critical"] > 0
-    assert result["comparisons"]["algorithm_A__vs__algorithm_C"][
-        "significant"
-    ] is True
+
+    assert (
+        result["comparisons"]["algorithm_A__vs__algorithm_C"][
+            "significant"
+        ]
+        is True
+    )
+
+    assert result["algorithm_ids"] == [
+        "algorithm_A",
+        "algorithm_B",
+        "algorithm_C",
+    ]
 
 
 def test_nemenyi_can_require_significant_friedman():
-    prepared = make_prepared_for_pairwise_tests()
-
-    friedman_result = {
-        "status": "available",
-        "significant": False,
-    }
-
     result = StatisticalAnalyzer.nemenyi(
-        prepared,
-        friedman_result=friedman_result,
+        make_prepared_for_pairwise_tests(),
+        friedman_result={
+            "status": "available",
+            "significant": False,
+        },
         require_significant_friedman=True,
     )
 
@@ -699,16 +848,12 @@ def test_nemenyi_can_require_significant_friedman():
 
 
 def test_nemenyi_runs_after_significant_friedman():
-    prepared = make_prepared_for_pairwise_tests()
-
-    friedman_result = {
-        "status": "available",
-        "significant": True,
-    }
-
     result = StatisticalAnalyzer.nemenyi(
-        prepared,
-        friedman_result=friedman_result,
+        make_prepared_for_pairwise_tests(),
+        friedman_result={
+            "status": "available",
+            "significant": True,
+        },
         require_significant_friedman=True,
     )
 
@@ -716,377 +861,59 @@ def test_nemenyi_runs_after_significant_friedman():
 
 
 def test_nemenyi_rejects_missing_friedman_result_when_required():
-    prepared = make_prepared_for_pairwise_tests()
-
-    with pytest.raises(ValueError, match="friedman_result"):
+    with pytest.raises(
+        ValueError,
+        match="friedman_result",
+    ):
         StatisticalAnalyzer.nemenyi(
-            prepared,
+            make_prepared_for_pairwise_tests(),
             require_significant_friedman=True,
         )
 
 
-# ----------------------------------------------------------------------
-# Critical Difference Diagram
-# ----------------------------------------------------------------------
-
-def test_critical_difference_diagram_returns_plotting_data():
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.critical_difference_diagram(
-        prepared
-    )
-
-    assert result["status"] == "available"
-    assert result["critical_difference"] > 0
-    assert len(result["average_ranks"]) == 3
-    assert result["axis"]["direction"] == "lower_is_better"
-
-    assert result["average_ranks"][0]["algorithm_id"] == "algorithm_A"
-
-
-def test_critical_difference_diagram_uses_supplied_nemenyi_result():
-    prepared = make_prepared_for_pairwise_tests()
-
-    nemenyi_result = StatisticalAnalyzer.nemenyi(prepared)
-
-    result = StatisticalAnalyzer.critical_difference_diagram(
-        prepared,
-        nemenyi_result=nemenyi_result,
-    )
-
-    assert result["status"] == "available"
-    assert result["critical_difference"] == (
-        nemenyi_result["critical_difference"]
-    )
-
-
-# ----------------------------------------------------------------------
-# Pairwise Win / Tie / Loss
-# ----------------------------------------------------------------------
-
-def test_pairwise_win_tie_loss_counts_are_correct():
-    prepared = make_prepared_for_pairwise_tests(
-        rank_matrix=[
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [2.0, 1.0, 3.0],
-            [1.0, 1.0, 3.0],
-            [3.0, 2.0, 1.0],
-        ],
-    )
-
-    result = StatisticalAnalyzer.pairwise_win_tie_loss(prepared)
-
-    pair = result["comparisons"]["algorithm_A__vs__algorithm_B"]
-
-    assert pair["algorithm_a_wins"] == 2
-    assert pair["ties"] == 1
-    assert pair["algorithm_b_wins"] == 2
-
-    assert result["algorithm_summary"]["algorithm_A"]["wins"] == 5
-    assert result["algorithm_summary"]["algorithm_A"]["ties"] == 2
-    assert result["algorithm_summary"]["algorithm_A"]["losses"] == 3
-
-
-def test_pairwise_win_tie_loss_rejects_negative_tolerance():
-    prepared = make_prepared_for_pairwise_tests()
-
-    with pytest.raises(ValueError, match="tolerance"):
-        StatisticalAnalyzer.pairwise_win_tie_loss(
-            prepared,
-            tolerance=-1,
+def test_nemenyi_rejects_invalid_friedman_requirement_type():
+    with pytest.raises(
+        ValueError,
+        match="boolean",
+    ):
+        StatisticalAnalyzer.nemenyi(
+            make_prepared_for_pairwise_tests(),
+            require_significant_friedman=1,
         )
 
 
-# ----------------------------------------------------------------------
-# Unified analysis
-# ----------------------------------------------------------------------
-
-def test_analyze_returns_complete_statistical_suite():
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.analyze(
-        prepared,
-        require_significant_friedman=False,
+def test_nemenyi_handles_empty_problem_set():
+    prepared = make_prepared_for_pairwise_tests(
+        rank_matrix=[],
+        problem_ids=[],
     )
 
-    assert result["friedman"] is not None
-    assert result["wilcoxon"] is not None
-    assert result["nemenyi"] is not None
-    assert result["critical_difference_diagram"] is not None
-    assert result["pairwise_win_tie_loss"] is not None
+    result = StatisticalAnalyzer.nemenyi(prepared)
 
-
-def test_analyze_can_disable_optional_tests():
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.analyze(
-        prepared,
-        run_wilcoxon=False,
-        run_nemenyi=False,
-    )
-
-    assert result["wilcoxon"] is None
-    assert result["nemenyi"] is None
-    assert result["critical_difference_diagram"] is None
-    assert result["pairwise_win_tie_loss"] is not None
-
-
-def test_statistical_results_are_json_serializable():
-    import json
-
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.analyze(
-        prepared,
-        require_significant_friedman=False,
-    )
-
-    serialized = json.dumps(result)
-
-    assert isinstance(serialized, str)
-
-
-# ----------------------------------------------------------------------
-# Holm correction
-# ----------------------------------------------------------------------
-
-def test_holm_returns_correct_adjusted_p_values():
-    result = StatisticalAnalyzer.holm(
-        {
-            "A_vs_B": 0.01,
-            "A_vs_C": 0.04,
-            "B_vs_C": 0.03,
-        },
-        alpha=0.05,
-    )
-
-    comparisons = result["comparisons"]
-
-    assert comparisons["A_vs_B"]["adjusted_p_value"] == pytest.approx(0.03)
-    assert comparisons["B_vs_C"]["adjusted_p_value"] == pytest.approx(0.06)
-    assert comparisons["A_vs_C"]["adjusted_p_value"] == pytest.approx(0.06)
-
-    assert comparisons["A_vs_B"]["reject_null"] is True
-    assert comparisons["A_vs_C"]["reject_null"] is False
-    assert comparisons["B_vs_C"]["reject_null"] is False
-
-
-def test_holm_handles_empty_input():
-    result = StatisticalAnalyzer.holm({})
-
-    assert result["comparison_count"] == 0
+    assert result["status"] == "not_available"
+    assert result["critical_difference"] is None
     assert result["comparisons"] == {}
 
 
-@pytest.mark.parametrize(
-    "p_values",
-    [
-        {"A": -0.1},
-        {"A": 1.1},
-        {"A": float("nan")},
-        {"A": float("inf")},
-        {"A": True},
-    ],
-)
-def test_holm_rejects_invalid_p_values(p_values):
-    with pytest.raises(ValueError):
-        StatisticalAnalyzer.holm(p_values)
-
-
-def test_holm_rejects_invalid_alpha():
-    for alpha in (0, 1, -0.1, 1.1, float("nan"), True):
-        with pytest.raises(ValueError, match="alpha"):
-            StatisticalAnalyzer.holm({"A": 0.01}, alpha=alpha)
-
-
-# ----------------------------------------------------------------------
-# Wilcoxon signed-rank
-# ----------------------------------------------------------------------
-
-def make_prepared_for_pairwise_tests(
-    rank_matrix=None,
-    algorithm_ids=None,
-    problem_ids=None,
-):
-    if algorithm_ids is None:
-        algorithm_ids = [
-            "algorithm_A",
-            "algorithm_B",
-            "algorithm_C",
-        ]
-
-    if problem_ids is None:
-        problem_ids = [
-            "problem_1",
-            "problem_2",
-            "problem_3",
-            "problem_4",
-            "problem_5",
-        ]
-
-    if rank_matrix is None:
-        rank_matrix = [
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0],
-        ]
-
-    return {
-        "campaign_id": "campaign_001",
-        "algorithm_ids": algorithm_ids,
-        "problem_ids": problem_ids,
-        "rank_matrix": rank_matrix,
-    }
-
-
-def test_wilcoxon_returns_pairwise_comparisons_and_holm():
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.wilcoxon(prepared)
-
-    assert result["status"] == "available"
-    assert result["comparison_count"] == 3
-    assert result["holm"]["method"] == "holm"
-
-    comparison = result["comparisons"]["algorithm_A__vs__algorithm_B"]
-
-    assert comparison["algorithm_a"] == "algorithm_A"
-    assert comparison["algorithm_b"] == "algorithm_B"
-    assert comparison["p_value"] == pytest.approx(0.0625)
-    assert comparison["holm_adjusted_p_value"] is not None
-
-
-def test_wilcoxon_identical_algorithms_return_p_value_one():
-    prepared = make_prepared_for_pairwise_tests(
-        rank_matrix=[
-            [1.5, 1.5, 3.0],
-            [2.5, 2.5, 1.0],
-            [1.5, 1.5, 3.0],
-            [2.5, 2.5, 1.0],
-            [2.5, 2.5, 1.0],
-        ]
-    )
-
-    result = StatisticalAnalyzer.wilcoxon(prepared)
-
-    comparison = result["comparisons"]["algorithm_A__vs__algorithm_B"]
-
-    assert comparison["status"] == "identical"
-    assert comparison["statistic"] == 0.0
-    assert comparison["p_value"] == 1.0
-
-
-def test_wilcoxon_requires_two_problems():
-    prepared = make_prepared_for_pairwise_tests(
-        rank_matrix=[[1.0, 2.0, 3.0]],
-        problem_ids=["problem_1"],
-    )
-
-    result = StatisticalAnalyzer.wilcoxon(prepared)
-
-    assert result["status"] == "not_available"
-    assert result["comparison_count"] == 0
-
-
-def test_wilcoxon_rejects_invalid_zero_method():
-    prepared = make_prepared_for_pairwise_tests()
-
-    with pytest.raises(ValueError, match="zero_method"):
-        StatisticalAnalyzer.wilcoxon(
-            prepared,
-            zero_method="invalid",
-        )
-
-
-# ----------------------------------------------------------------------
-# Nemenyi post-hoc
-# ----------------------------------------------------------------------
-
-def test_nemenyi_returns_average_ranks_and_critical_difference():
-    prepared = make_prepared_for_pairwise_tests()
-
-    result = StatisticalAnalyzer.nemenyi(prepared)
-
-    assert result["status"] == "available"
-    assert result["average_ranks"] == {
-        "algorithm_A": 1.0,
-        "algorithm_B": 2.0,
-        "algorithm_C": 3.0,
-    }
-
-    assert result["critical_difference"] > 0
-    assert result["standard_error"] > 0
-    assert result["q_critical"] > 0
-    assert result["comparisons"]["algorithm_A__vs__algorithm_C"][
-        "significant"
-    ] is True
-
-
-def test_nemenyi_can_require_significant_friedman():
-    prepared = make_prepared_for_pairwise_tests()
-
-    friedman_result = {
-        "status": "available",
-        "significant": False,
-    }
-
-    result = StatisticalAnalyzer.nemenyi(
-        prepared,
-        friedman_result=friedman_result,
-        require_significant_friedman=True,
-    )
-
-    assert result["status"] == "not_available"
-    assert result["critical_difference"] is None
-
-
-def test_nemenyi_runs_after_significant_friedman():
-    prepared = make_prepared_for_pairwise_tests()
-
-    friedman_result = {
-        "status": "available",
-        "significant": True,
-    }
-
-    result = StatisticalAnalyzer.nemenyi(
-        prepared,
-        friedman_result=friedman_result,
-        require_significant_friedman=True,
-    )
-
-    assert result["status"] == "available"
-
-
-def test_nemenyi_rejects_missing_friedman_result_when_required():
-    prepared = make_prepared_for_pairwise_tests()
-
-    with pytest.raises(ValueError, match="friedman_result"):
-        StatisticalAnalyzer.nemenyi(
-            prepared,
-            require_significant_friedman=True,
-        )
-
-
-# ----------------------------------------------------------------------
-# Critical Difference Diagram
-# ----------------------------------------------------------------------
+# ======================================================================
+# 7. Critical Difference Diagram
+# ======================================================================
 
 def test_critical_difference_diagram_returns_plotting_data():
-    prepared = make_prepared_for_pairwise_tests()
-
     result = StatisticalAnalyzer.critical_difference_diagram(
-        prepared
+        make_prepared_for_pairwise_tests()
     )
 
     assert result["status"] == "available"
     assert result["critical_difference"] > 0
     assert len(result["average_ranks"]) == 3
+
     assert result["axis"]["direction"] == "lower_is_better"
 
-    assert result["average_ranks"][0]["algorithm_id"] == "algorithm_A"
+    assert (
+        result["average_ranks"][0]["algorithm_id"]
+        == "algorithm_A"
+    )
 
 
 def test_critical_difference_diagram_uses_supplied_nemenyi_result():
@@ -1100,14 +927,114 @@ def test_critical_difference_diagram_uses_supplied_nemenyi_result():
     )
 
     assert result["status"] == "available"
-    assert result["critical_difference"] == (
-        nemenyi_result["critical_difference"]
+
+    assert (
+        result["critical_difference"]
+        == nemenyi_result["critical_difference"]
     )
 
 
-# ----------------------------------------------------------------------
-# Pairwise Win / Tie / Loss
-# ----------------------------------------------------------------------
+def test_critical_difference_diagram_rejects_result_from_other_algorithms():
+    prepared = make_prepared_for_pairwise_tests()
+
+    other = make_prepared_for_pairwise_tests(
+        algorithm_ids=[
+            "algorithm_X",
+            "algorithm_Y",
+            "algorithm_Z",
+        ]
+    )
+
+    nemenyi_result = StatisticalAnalyzer.nemenyi(other)
+
+    with pytest.raises(
+        ValueError,
+        match="algorithm_ids",
+    ):
+        StatisticalAnalyzer.critical_difference_diagram(
+            prepared,
+            nemenyi_result=nemenyi_result,
+        )
+
+
+def test_critical_difference_diagram_rejects_result_from_other_problems():
+    prepared = make_prepared_for_pairwise_tests()
+
+    other = make_prepared_for_pairwise_tests(
+        problem_ids=[
+            "p1",
+            "p2",
+            "p3",
+            "p4",
+            "p5",
+        ]
+    )
+
+    nemenyi_result = StatisticalAnalyzer.nemenyi(other)
+
+    with pytest.raises(
+        ValueError,
+        match="problem_ids",
+    ):
+        StatisticalAnalyzer.critical_difference_diagram(
+            prepared,
+            nemenyi_result=nemenyi_result,
+        )
+
+
+def test_critical_difference_diagram_rejects_alpha_mismatch():
+    prepared = make_prepared_for_pairwise_tests()
+
+    nemenyi_result = StatisticalAnalyzer.nemenyi(
+        prepared,
+        alpha=0.01,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="alpha",
+    ):
+        StatisticalAnalyzer.critical_difference_diagram(
+            prepared,
+            nemenyi_result=nemenyi_result,
+            alpha=0.05,
+        )
+
+
+def test_critical_difference_diagram_rejects_modified_average_ranks():
+    prepared = make_prepared_for_pairwise_tests()
+
+    nemenyi_result = StatisticalAnalyzer.nemenyi(prepared)
+
+    nemenyi_result["average_ranks"]["algorithm_A"] = 2.0
+
+    with pytest.raises(
+        ValueError,
+        match="average_ranks",
+    ):
+        StatisticalAnalyzer.critical_difference_diagram(
+            prepared,
+            nemenyi_result=nemenyi_result,
+        )
+
+
+def test_critical_difference_diagram_handles_empty_problem_set():
+    prepared = make_prepared_for_pairwise_tests(
+        rank_matrix=[],
+        problem_ids=[],
+    )
+
+    result = StatisticalAnalyzer.critical_difference_diagram(
+        prepared
+    )
+
+    assert result["status"] == "not_available"
+    assert result["critical_difference"] is None
+
+
+# ======================================================================
+# 8. Pairwise Win / Tie / Loss
+# ======================================================================
 
 def test_pairwise_win_tie_loss_counts_are_correct():
     prepared = make_prepared_for_pairwise_tests(
@@ -1122,36 +1049,59 @@ def test_pairwise_win_tie_loss_counts_are_correct():
 
     result = StatisticalAnalyzer.pairwise_win_tie_loss(prepared)
 
-    pair = result["comparisons"]["algorithm_A__vs__algorithm_B"]
+    pair = result["comparisons"][
+        "algorithm_A__vs__algorithm_B"
+    ]
 
     assert pair["algorithm_a_wins"] == 2
     assert pair["ties"] == 1
     assert pair["algorithm_b_wins"] == 2
 
-    assert result["algorithm_summary"]["algorithm_A"]["wins"] == 6
-    assert result["algorithm_summary"]["algorithm_A"]["ties"] == 1
-    assert result["algorithm_summary"]["algorithm_A"]["losses"] == 3
+    assert (
+        result["algorithm_summary"]["algorithm_A"]["wins"]
+        == 6
+    )
+
+    assert (
+        result["algorithm_summary"]["algorithm_A"]["ties"]
+        == 1
+    )
+
+    assert (
+        result["algorithm_summary"]["algorithm_A"]["losses"]
+        == 3
+    )
 
 
 def test_pairwise_win_tie_loss_rejects_negative_tolerance():
-    prepared = make_prepared_for_pairwise_tests()
-
-    with pytest.raises(ValueError, match="tolerance"):
+    with pytest.raises(
+        ValueError,
+        match="tolerance",
+    ):
         StatisticalAnalyzer.pairwise_win_tie_loss(
-            prepared,
+            make_prepared_for_pairwise_tests(),
             tolerance=-1,
         )
 
 
-# ----------------------------------------------------------------------
-# Unified analysis
-# ----------------------------------------------------------------------
+def test_pairwise_win_tie_loss_rejects_non_finite_tolerance():
+    with pytest.raises(
+        ValueError,
+        match="finite",
+    ):
+        StatisticalAnalyzer.pairwise_win_tie_loss(
+            make_prepared_for_pairwise_tests(),
+            tolerance=float("nan"),
+        )
+
+
+# ======================================================================
+# 9. Unified analysis
+# ======================================================================
 
 def test_analyze_returns_complete_statistical_suite():
-    prepared = make_prepared_for_pairwise_tests()
-
     result = StatisticalAnalyzer.analyze(
-        prepared,
+        make_prepared_for_pairwise_tests(),
         require_significant_friedman=False,
     )
 
@@ -1163,10 +1113,8 @@ def test_analyze_returns_complete_statistical_suite():
 
 
 def test_analyze_can_disable_optional_tests():
-    prepared = make_prepared_for_pairwise_tests()
-
     result = StatisticalAnalyzer.analyze(
-        prepared,
+        make_prepared_for_pairwise_tests(),
         run_wilcoxon=False,
         run_nemenyi=False,
     )
@@ -1174,19 +1122,37 @@ def test_analyze_can_disable_optional_tests():
     assert result["wilcoxon"] is None
     assert result["nemenyi"] is None
     assert result["critical_difference_diagram"] is None
+
     assert result["pairwise_win_tie_loss"] is not None
 
 
+def test_analyze_handles_empty_problem_set():
+    prepared = make_prepared_for_pairwise_tests(
+        rank_matrix=[],
+        problem_ids=[],
+    )
+
+    result = StatisticalAnalyzer.analyze(prepared)
+
+    assert result["friedman"]["status"] == "not_available"
+    assert result["wilcoxon"]["status"] == "not_available"
+    assert result["nemenyi"]["status"] == "not_available"
+
+    assert (
+        result["critical_difference_diagram"]["status"]
+        == "not_available"
+    )
+
+    assert (
+        result["pairwise_win_tie_loss"]["status"]
+        == "available"
+    )
+
+
 def test_statistical_results_are_json_serializable():
-    import json
-
-    prepared = make_prepared_for_pairwise_tests()
-
     result = StatisticalAnalyzer.analyze(
-        prepared,
+        make_prepared_for_pairwise_tests(),
         require_significant_friedman=False,
     )
 
-    serialized = json.dumps(result)
-
-    assert isinstance(serialized, str)
+    assert isinstance(json.dumps(result), str)

@@ -21,8 +21,9 @@ class StatisticalAnalyzer:
         One problem/dataset is one independent block.
 
     All fitness values are oriented so lower is better.
-    Pairwise tests operate on per-problem algorithm ranks to
-    avoid directly comparing objective values with different scales.
+    Pairwise tests operate on per-problem algorithm ranks, not raw
+    objective values. This avoids direct comparison of objectives
+    with different scales, but discards the magnitude of differences.
     """
 
     # ------------------------------------------------------------------
@@ -76,6 +77,7 @@ class StatisticalAnalyzer:
         require_two_algorithms: bool = True,
         require_one_problem: bool = False,
     ) -> tuple[list[str], list[str], np.ndarray]:
+
         prepared = cls._require_mapping(prepared, "prepared")
 
         algorithm_ids = prepared.get("algorithm_ids")
@@ -120,11 +122,16 @@ class StatisticalAnalyzer:
         algorithm_count = len(algorithm_ids)
         problem_count = len(problem_ids)
 
+        if algorithm_count < 1:
+            raise ValueError("At least one algorithm is required.")
+
         if require_two_algorithms and algorithm_count < 2:
             raise ValueError("At least two algorithms are required.")
 
         if require_one_problem and problem_count < 1:
-            raise ValueError("At least one complete problem is required.")
+            raise ValueError(
+                "At least one complete problem is required."
+            )
 
         if len(rank_matrix) != problem_count:
             raise ValueError(
@@ -141,12 +148,26 @@ class StatisticalAnalyzer:
                 "one rank per algorithm."
             )
 
-        try:
-            ranks = np.asarray(rank_matrix, dtype=float)
-        except (TypeError, ValueError) as exc:
+        # np.asarray([]) has shape (0,), not (0, algorithm_count).
+        # Preserve the expected shape explicitly for empty datasets.
+        if problem_count == 0:
+            ranks = np.empty(
+                (0, algorithm_count),
+                dtype=float,
+            )
+        else:
+            try:
+                ranks = np.asarray(rank_matrix, dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "rank_matrix must contain numeric values."
+                ) from exc
+
+        if ranks.shape != (problem_count, algorithm_count):
             raise ValueError(
-                "rank_matrix must contain numeric values."
-            ) from exc
+                "rank_matrix must have shape "
+                "(problem_count, algorithm_count)."
+            )
 
         if not np.all(np.isfinite(ranks)):
             raise ValueError(
@@ -162,10 +183,10 @@ class StatisticalAnalyzer:
             )
 
         expected_rank_sum = (
-            algorithm_count * (algorithm_count + 1) / 2
+            algorithm_count * (algorithm_count + 1) / 2.0
         )
 
-        if not np.allclose(
+        if problem_count and not np.allclose(
             np.sum(ranks, axis=1),
             expected_rank_sum,
         ):
@@ -235,6 +256,7 @@ class StatisticalAnalyzer:
                 algorithm_id,
                 "comparison.algorithms key",
             )
+
             cls._require_mapping(
                 algorithms[algorithm_id],
                 f"comparison.algorithms[{algorithm_id!r}]",
@@ -268,6 +290,7 @@ class StatisticalAnalyzer:
         directions = {}
 
         for problem_id in problem_ids:
+
             cls._validate_non_empty_string(
                 problem_id,
                 "comparison.complete_matrix problem ID",
@@ -329,14 +352,17 @@ class StatisticalAnalyzer:
                 else list(fitness_values)
             )
 
-            ranks = rankdata(
+            row_ranks = rankdata(
                 oriented_values,
                 method="average",
             ).tolist()
 
             fitness_rows.append(fitness_values)
             oriented_rows.append(oriented_values)
-            rank_rows.append([float(rank) for rank in ranks])
+            rank_rows.append(
+                [float(rank) for rank in row_ranks]
+            )
+
             directions[problem_id] = minmax
 
         return {
@@ -372,6 +398,7 @@ class StatisticalAnalyzer:
         prepared: dict,
         alpha: float = 0.05,
     ) -> dict:
+
         alpha = cls._validate_alpha(alpha)
 
         algorithm_ids, problem_ids, ranks = cls._validate_prepared(
@@ -382,16 +409,19 @@ class StatisticalAnalyzer:
         algorithm_count = len(algorithm_ids)
         problem_count = len(problem_ids)
 
-        result_base = {
+        base = {
             "test": "friedman",
             "alpha": alpha,
             "algorithm_count": algorithm_count,
             "problem_count": problem_count,
         }
 
-        def unavailable(reason: str, degrees_of_freedom=None) -> dict:
+        def unavailable(
+            reason: str,
+            degrees_of_freedom=None,
+        ) -> dict:
             return {
-                **result_base,
+                **base,
                 "status": "not_available",
                 "reason": reason,
                 "statistic": None,
@@ -413,23 +443,16 @@ class StatisticalAnalyzer:
                 "for the Friedman test."
             )
 
-        no_rank_variation = np.all(
-            np.ptp(ranks, axis=1) == 0
-        )
-
-        if no_rank_variation:
+        if np.all(np.ptp(ranks, axis=1) == 0):
             return unavailable(
                 "No rank variation exists between algorithms "
                 "across the complete problems.",
                 algorithm_count - 1,
             )
 
-        algorithm_ranks = [
-            ranks[:, index]
-            for index in range(algorithm_count)
-        ]
-
-        test_result = friedmanchisquare(*algorithm_ranks)
+        test_result = friedmanchisquare(
+            *(ranks[:, index] for index in range(algorithm_count))
+        )
 
         statistic = float(test_result.statistic)
         p_value = float(test_result.pvalue)
@@ -449,14 +472,14 @@ class StatisticalAnalyzer:
         )
 
         return {
-            **result_base,
+            **base,
             "status": "available",
             "reason": None,
             "statistic": statistic,
             "p_value": p_value,
             "degrees_of_freedom": algorithm_count - 1,
             "kendall_w": float(kendall_w),
-            "significant": bool(p_value < alpha),
+            "significant": bool(p_value <= alpha),
         }
 
     # ------------------------------------------------------------------
@@ -469,11 +492,7 @@ class StatisticalAnalyzer:
         p_values: dict[str, float],
         alpha: float = 0.05,
     ) -> dict:
-        """
-        Holm-Bonferroni step-down correction.
-
-        p_values maps comparison identifiers to raw p-values.
-        """
+        """Holm-Bonferroni step-down correction."""
 
         alpha = cls._validate_alpha(alpha)
 
@@ -491,6 +510,7 @@ class StatisticalAnalyzer:
         validated = {}
 
         for comparison_id, p_value in p_values.items():
+
             cls._validate_non_empty_string(
                 comparison_id,
                 "p_values key",
@@ -502,7 +522,9 @@ class StatisticalAnalyzer:
             )
 
             if not 0.0 <= p_value <= 1.0:
-                raise ValueError("p-values must be between 0 and 1.")
+                raise ValueError(
+                    "p-values must be between 0 and 1."
+                )
 
             validated[comparison_id] = p_value
 
@@ -516,21 +538,29 @@ class StatisticalAnalyzer:
         running_max = 0.0
 
         for index, (comparison_id, raw_p) in enumerate(ordered):
-            multiplier = count - index
-            candidate = min(1.0, multiplier * raw_p)
+
+            candidate = min(
+                1.0,
+                (count - index) * raw_p,
+            )
+
             running_max = max(running_max, candidate)
             adjusted[comparison_id] = running_max
 
         comparisons = {}
 
-        for rank, (comparison_id, raw_p) in enumerate(ordered, start=1):
+        for order, (comparison_id, raw_p) in enumerate(
+            ordered,
+            start=1,
+        ):
+
             adjusted_p = float(adjusted[comparison_id])
 
             comparisons[comparison_id] = {
                 "raw_p_value": float(raw_p),
                 "adjusted_p_value": adjusted_p,
-                "reject_null": bool(adjusted_p < alpha),
-                "holm_order": rank,
+                "reject_null": bool(adjusted_p <= alpha),
+                "holm_order": order,
             }
 
         return {
@@ -556,9 +586,10 @@ class StatisticalAnalyzer:
         """
         Pairwise Wilcoxon signed-rank tests on per-problem ranks.
 
-        The test compares paired rank observations for each pair
-        of algorithms. Holm correction is applied to all pairwise
-        p-values.
+        The asymptotic method is selected deliberately. Exact Wilcoxon
+        p-values are not generally valid when zero differences or tied
+        absolute differences are present, both of which can occur with
+        average ranks. Holm correction is applied to all pairwise tests.
         """
 
         alpha = cls._validate_alpha(alpha)
@@ -598,31 +629,35 @@ class StatisticalAnalyzer:
         raw_p_values = {}
         comparisons = {}
 
-        for algorithm_a, algorithm_b in itertools.combinations(
+        for index_a, index_b in itertools.combinations(
             range(len(algorithm_ids)),
             2,
         ):
-            id_a = algorithm_ids[algorithm_a]
-            id_b = algorithm_ids[algorithm_b]
 
-            values_a = ranks[:, algorithm_a]
-            values_b = ranks[:, algorithm_b]
-            differences = values_a - values_b
+            id_a = algorithm_ids[index_a]
+            id_b = algorithm_ids[index_b]
+
+            differences = ranks[:, index_a] - ranks[:, index_b]
 
             comparison_id = f"{id_a}__vs__{id_b}"
 
-            if np.allclose(differences, 0.0):
+            if np.allclose(
+                differences,
+                0.0,
+                rtol=0.0,
+                atol=1e-12,
+            ):
                 statistic = 0.0
                 p_value = 1.0
                 status = "identical"
+
             else:
                 test_result = scipy_wilcoxon(
-                    values_a,
-                    values_b,
+                    differences,
                     zero_method=zero_method,
                     correction=correction,
                     alternative=alternative,
-                    method="auto",
+                    method="approx",
                 )
 
                 statistic = float(test_result.statistic)
@@ -642,18 +677,26 @@ class StatisticalAnalyzer:
                 "status": status,
             }
 
-        holm_result = cls.holm(raw_p_values, alpha=alpha)
+        holm_result = cls.holm(
+            raw_p_values,
+            alpha=alpha,
+        )
 
         for comparison_id, result in comparisons.items():
+
             corrected = holm_result["comparisons"][comparison_id]
 
             result["holm_adjusted_p_value"] = (
                 corrected["adjusted_p_value"]
             )
+
             result["significant_uncorrected"] = bool(
-                result["p_value"] < alpha
+                result["p_value"] <= alpha
             )
-            result["significant_holm"] = corrected["reject_null"]
+
+            result["significant_holm"] = (
+                corrected["reject_null"]
+            )
 
         return {
             "test": "wilcoxon_signed_rank",
@@ -662,13 +705,16 @@ class StatisticalAnalyzer:
             "zero_method": zero_method,
             "correction": correction,
             "alternative": alternative,
+            "method": "approx",
             "comparison_count": len(comparisons),
             "comparisons": comparisons,
             "holm": holm_result,
             "note": (
-                "Paired observations are per-problem ranks. "
-                "Holm correction controls family-wise error "
-                "across all pairwise comparisons."
+                "Paired observations are per-problem ranks, not raw "
+                "fitness values. The asymptotic Wilcoxon method is used "
+                "to accommodate tied absolute differences and zeros. "
+                "Holm correction controls family-wise error across "
+                "all pairwise comparisons."
             ),
         }
 
@@ -687,10 +733,8 @@ class StatisticalAnalyzer:
         """
         Nemenyi all-pairs post-hoc test using average ranks.
 
-        Critical difference:
-            q_alpha * sqrt(k * (k + 1) / (6 * N))
-
-        The studentized-range distribution is used for q_alpha.
+        CD = q_alpha * sqrt(k * (k + 1) / (6 * N))
+        where q_alpha is the studentized-range quantile divided by sqrt(2).
         """
 
         alpha = cls._validate_alpha(alpha)
@@ -703,7 +747,6 @@ class StatisticalAnalyzer:
         algorithm_ids, problem_ids, ranks = cls._validate_prepared(
             prepared,
             require_two_algorithms=True,
-            require_one_problem=True,
         )
 
         algorithm_count = len(algorithm_ids)
@@ -714,9 +757,25 @@ class StatisticalAnalyzer:
             "alpha": alpha,
             "algorithm_count": algorithm_count,
             "problem_count": problem_count,
+            "algorithm_ids": list(algorithm_ids),
+            "problem_ids": list(problem_ids),
         }
 
+        if problem_count == 0:
+            return {
+                **base,
+                "status": "not_available",
+                "reason": (
+                    "At least one complete problem is required "
+                    "for the Nemenyi test."
+                ),
+                "critical_difference": None,
+                "average_ranks": {},
+                "comparisons": {},
+            }
+
         if require_significant_friedman:
+
             if not isinstance(friedman_result, dict):
                 raise ValueError(
                     "friedman_result is required when "
@@ -739,7 +798,7 @@ class StatisticalAnalyzer:
                     "comparisons": {},
                 }
 
-        average_ranks = np.mean(ranks, axis=0)
+        average_ranks_array = np.mean(ranks, axis=0)
 
         standard_error = math.sqrt(
             algorithm_count * (algorithm_count + 1)
@@ -756,18 +815,27 @@ class StatisticalAnalyzer:
 
         critical_difference = q_critical * standard_error
 
+        if (
+            not math.isfinite(critical_difference)
+            or critical_difference <= 0.0
+        ):
+            raise ValueError(
+                "Nemenyi critical difference must be finite and positive."
+            )
+
         comparisons = {}
 
         for index_a, index_b in itertools.combinations(
             range(algorithm_count),
             2,
         ):
+
             id_a = algorithm_ids[index_a]
             id_b = algorithm_ids[index_b]
 
             difference = abs(
-                float(average_ranks[index_a])
-                - float(average_ranks[index_b])
+                float(average_ranks_array[index_a])
+                - float(average_ranks_array[index_b])
             )
 
             q_statistic = difference / standard_error
@@ -798,7 +866,7 @@ class StatisticalAnalyzer:
             "status": "available",
             "reason": None,
             "average_ranks": {
-                algorithm_id: float(average_ranks[index])
+                algorithm_id: float(average_ranks_array[index])
                 for index, algorithm_id in enumerate(algorithm_ids)
             },
             "standard_error": float(standard_error),
@@ -806,9 +874,9 @@ class StatisticalAnalyzer:
             "critical_difference": float(critical_difference),
             "comparisons": comparisons,
             "note": (
-                "Lower average rank is better. "
-                "A pair is significantly different when its "
-                "absolute average-rank difference exceeds CD."
+                "Lower average rank is better. A pair is significantly "
+                "different when its absolute average-rank difference "
+                "exceeds the Nemenyi critical difference."
             ),
         }
 
@@ -835,8 +903,19 @@ class StatisticalAnalyzer:
         algorithm_ids, problem_ids, ranks = cls._validate_prepared(
             prepared,
             require_two_algorithms=True,
-            require_one_problem=True,
         )
+
+        if not problem_ids:
+            return {
+                "status": "not_available",
+                "reason": (
+                    "At least one complete problem is required "
+                    "for a Critical Difference Diagram."
+                ),
+                "average_ranks": [],
+                "critical_difference": None,
+                "groups": [],
+            }
 
         if nemenyi_result is None:
             nemenyi_result = cls.nemenyi(
@@ -856,32 +935,105 @@ class StatisticalAnalyzer:
                 "groups": [],
             }
 
-        average_ranks = {
+        # Validate provenance and numerical consistency.
+        if nemenyi_result.get("algorithm_ids") != algorithm_ids:
+            raise ValueError(
+                "Nemenyi result algorithm_ids do not match prepared data."
+            )
+
+        if nemenyi_result.get("problem_ids") != problem_ids:
+            raise ValueError(
+                "Nemenyi result problem_ids do not match prepared data."
+            )
+
+        if nemenyi_result.get("algorithm_count") != len(algorithm_ids):
+            raise ValueError(
+                "Nemenyi result algorithm_count does not match prepared data."
+            )
+
+        if nemenyi_result.get("problem_count") != len(problem_ids):
+            raise ValueError(
+                "Nemenyi result problem_count does not match prepared data."
+            )
+
+        supplied_alpha = cls._validate_finite_number(
+            nemenyi_result.get("alpha"),
+            "nemenyi_result.alpha",
+        )
+
+        if not math.isclose(
+            supplied_alpha,
+            alpha,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        ):
+            raise ValueError(
+                "Nemenyi result alpha does not match diagram alpha."
+            )
+
+        critical_difference = cls._validate_finite_number(
+            nemenyi_result.get("critical_difference"),
+            "nemenyi_result.critical_difference",
+        )
+
+        if critical_difference <= 0.0:
+            raise ValueError(
+                "Nemenyi critical_difference must be positive."
+            )
+
+        calculated_average_ranks = {
             algorithm_id: float(np.mean(ranks[:, index]))
             for index, algorithm_id in enumerate(algorithm_ids)
         }
 
+        supplied_average_ranks = nemenyi_result.get("average_ranks")
+
+        if not isinstance(supplied_average_ranks, dict):
+            raise ValueError(
+                "Nemenyi result average_ranks must be a dictionary."
+            )
+
+        if set(supplied_average_ranks) != set(algorithm_ids):
+            raise ValueError(
+                "Nemenyi result average_ranks do not match algorithm IDs."
+            )
+
+        for algorithm_id, expected in calculated_average_ranks.items():
+
+            supplied = cls._validate_finite_number(
+                supplied_average_ranks[algorithm_id],
+                f"nemenyi_result.average_ranks[{algorithm_id!r}]",
+            )
+
+            if not math.isclose(
+                supplied,
+                expected,
+                rel_tol=0.0,
+                abs_tol=1e-10,
+            ):
+                raise ValueError(
+                    "Nemenyi result average_ranks do not match prepared data."
+                )
+
         ordered = sorted(
-            average_ranks.items(),
+            calculated_average_ranks.items(),
             key=lambda item: (item[1], item[0]),
         )
 
-        critical_difference = float(
-            nemenyi_result["critical_difference"]
-        )
-
-        # Every maximal contiguous interval whose endpoints differ
-        # by no more than CD is a non-significant group.
-        groups = []
+        # Generate maximal contiguous intervals whose endpoints
+        # differ by no more than CD. Overlapping groups are allowed.
+        candidate_groups = []
 
         for start in range(len(ordered)):
+
             for end in range(start + 1, len(ordered)):
-                rank_difference = (
+
+                difference = (
                     ordered[end][1] - ordered[start][1]
                 )
 
-                if rank_difference <= critical_difference:
-                    groups.append({
+                if difference <= critical_difference:
+                    candidate_groups.append({
                         "algorithms": [
                             item[0]
                             for item in ordered[start:end + 1]
@@ -892,15 +1044,14 @@ class StatisticalAnalyzer:
 
         maximal_groups = []
 
-        for group in groups:
+        for group in candidate_groups:
+
             members = set(group["algorithms"])
 
-            is_subset = any(
+            if not any(
                 members < set(other["algorithms"])
-                for other in groups
-            )
-
-            if not is_subset:
+                for other in candidate_groups
+            ):
                 maximal_groups.append(group)
 
         return {
@@ -922,9 +1073,8 @@ class StatisticalAnalyzer:
                 "direction": "lower_is_better",
             },
             "note": (
-                "Groups connect algorithms whose average-rank "
-                "difference does not exceed the Nemenyi CD. "
-                "Groups may overlap."
+                "Groups connect algorithms whose average-rank difference "
+                "does not exceed the Nemenyi CD. Groups may overlap."
             ),
         }
 
@@ -941,7 +1091,8 @@ class StatisticalAnalyzer:
         """
         Count per-problem wins, ties, and losses using ranks.
 
-        For each pair, a lower rank is a win.
+        For each pair, a lower rank is a win. These are descriptive
+        counts, not a hypothesis test or an inferential conclusion.
         """
 
         tolerance = cls._validate_finite_number(
@@ -950,7 +1101,9 @@ class StatisticalAnalyzer:
         )
 
         if tolerance < 0:
-            raise ValueError("tolerance must be non-negative.")
+            raise ValueError(
+                "tolerance must be non-negative."
+            )
 
         algorithm_ids, problem_ids, ranks = cls._validate_prepared(
             prepared,
@@ -963,6 +1116,7 @@ class StatisticalAnalyzer:
             range(len(algorithm_ids)),
             2,
         ):
+
             id_a = algorithm_ids[index_a]
             id_b = algorithm_ids[index_b]
 
@@ -971,6 +1125,7 @@ class StatisticalAnalyzer:
             wins_b = 0
 
             for row in ranks:
+
                 difference = row[index_a] - row[index_b]
 
                 if difference < -tolerance:
@@ -992,12 +1147,15 @@ class StatisticalAnalyzer:
         summary = {}
 
         for algorithm_index, algorithm_id in enumerate(algorithm_ids):
+
             wins = 0
             ties = 0
             losses = 0
 
             for row in ranks:
+
                 for other_index in range(len(algorithm_ids)):
+
                     if algorithm_index == other_index:
                         continue
 
@@ -1028,6 +1186,10 @@ class StatisticalAnalyzer:
             "comparison_count": len(comparisons),
             "comparisons": comparisons,
             "algorithm_summary": summary,
+            "note": (
+                "Descriptive per-problem rank counts; these counts "
+                "do not replace paired significance tests."
+            ),
         }
 
     # ------------------------------------------------------------------
@@ -1043,13 +1205,7 @@ class StatisticalAnalyzer:
         run_nemenyi: bool = True,
         require_significant_friedman: bool = True,
     ) -> dict:
-        """
-        Run the complete statistical analysis suite.
-
-        Friedman is the omnibus test.
-        Wilcoxon pairwise results are Holm-corrected.
-        Nemenyi is optionally gated by Friedman significance.
-        """
+        """Run the complete statistical analysis suite."""
 
         alpha = cls._validate_alpha(alpha)
 
@@ -1063,6 +1219,12 @@ class StatisticalAnalyzer:
             raise ValueError(
                 "require_significant_friedman must be a boolean."
             )
+
+        # Validate once up front, including empty-problem shape handling.
+        cls._validate_prepared(
+            prepared,
+            require_two_algorithms=False,
+        )
 
         friedman_result = cls.friedman(
             prepared,
@@ -1088,15 +1250,31 @@ class StatisticalAnalyzer:
             else None
         )
 
-        cd_result = (
-            cls.critical_difference_diagram(
+        if (
+            run_nemenyi
+            and nemenyi_result is not None
+            and nemenyi_result.get("status") == "available"
+        ):
+            cd_result = cls.critical_difference_diagram(
                 prepared,
                 nemenyi_result=nemenyi_result,
                 alpha=alpha,
             )
-            if run_nemenyi
-            else None
-        )
+
+        elif run_nemenyi:
+            cd_result = {
+                "status": "not_available",
+                "reason": (
+                    "Nemenyi result is not available; "
+                    "Critical Difference Diagram was not generated."
+                ),
+                "average_ranks": [],
+                "critical_difference": None,
+                "groups": [],
+            }
+
+        else:
+            cd_result = None
 
         wtl_result = cls.pairwise_win_tie_loss(prepared)
 
