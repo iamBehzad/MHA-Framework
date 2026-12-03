@@ -1536,3 +1536,89 @@ def test_parallel_keyboard_interrupt_drains_running_workers(
         }
     ]
 
+
+def test_parallel_experiment_executes_custom_registered_optimizer(
+    store,
+):
+    registry = AlgorithmRegistry()
+
+    registry.register(
+        "CustomDE",
+        RegistryIntegrationDE,
+    )
+
+    custom_trial_runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+    )
+
+    custom_experiment_runner = ExperimentRunner(
+        trial_runner=custom_trial_runner,
+        result_store=store,
+    )
+
+    metadata = make_metadata(
+        seeds=(42, 43),
+        mode="parallel",
+        n_jobs=2,
+    )
+
+    # Update algorithm metadata to match the custom optimizer.
+    metadata["algorithm"].update({
+        "name": "CustomDE",
+        "module": RegistryIntegrationDE.__module__,
+        "class": RegistryIntegrationDE.__name__,
+        "package": {
+            "name": "mealpy",
+            "version": version("mealpy"),
+        },
+        "parameters": {
+            "epoch": 10,
+            "pop_size": 10,
+            "research_parameter": 17,
+        },
+    })
+
+    result = custom_experiment_runner.run(
+        metadata,
+        sphere_function,
+    )
+
+    # Experiment-level assertions.
+    assert result.status == "completed"
+
+    assert result.execution_summary["total_trials"] == 2
+    assert result.execution_summary["successful_trials"] == 2
+    assert result.execution_summary["failed_trials"] == 0
+
+    # Trial references must be complete and ordered.
+    assert [
+        item["seed"] for item in result.trial_results
+    ] == [42, 43]
+
+    # Verify persisted Trial artifacts.
+    saved_trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert len(saved_trials) == 2
+
+    for trial in saved_trials:
+        assert trial["execution"]["status"] == "success"
+
+        assert (
+            trial["configuration"]["algorithm_name"]
+            == "CustomDE"
+        )
+
+        assert trial["optimization"]["best_fitness"] is not None
+
+        assert (
+            trial["budget"]["actual_fe"]
+            == len(trial["convergence"])
+        )
+
+        assert ResultValidator().validate_trial(trial)
+        
+        
