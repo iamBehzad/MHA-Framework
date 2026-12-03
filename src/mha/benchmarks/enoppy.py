@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
-from numbers import Integral
+from numbers import Integral, Real
 from typing import Any
 
 import numpy as np
@@ -276,14 +276,16 @@ class _ENOPPYObjective:
                 "one numeric value, not a boolean."
             )
 
-        try:
-            objective_value = float(value)
-
-        except (TypeError, ValueError, OverflowError) as exc:
+        if not isinstance(
+            value,
+            (Real, np.integer, np.floating),
+        ):
             raise TypeError(
                 "ENOPPY evaluation result must contain "
                 "one numeric value."
-            ) from exc
+            )
+
+        objective_value = float(value)
 
         if not np.isfinite(objective_value):
             raise ValueError(
@@ -292,7 +294,6 @@ class _ENOPPYObjective:
             )
 
         return objective_value
-
 
 
 def enoppy_problem_factory(
@@ -400,7 +401,7 @@ def enoppy_problem_factory(
     )
 
     if (
-        isinstance(actual_dimension, bool)
+        isinstance(actual_dimension, (bool, np.bool_))
         or not isinstance(actual_dimension, Integral)
         or int(actual_dimension) != dimension
     ):
@@ -416,7 +417,7 @@ def enoppy_problem_factory(
     )
 
     if (
-        isinstance(n_objectives, bool)
+        isinstance(n_objectives, (bool, np.bool_))
         or not isinstance(n_objectives, Integral)
         or int(n_objectives) != 1
     ):
@@ -431,7 +432,7 @@ def enoppy_problem_factory(
     )
 
     if (
-        isinstance(n_constraints, bool)
+        isinstance(n_constraints, (bool, np.bool_))
         or not isinstance(n_constraints, Integral)
         or n_constraints < 0
     ):
@@ -473,8 +474,11 @@ def enoppy_problem_factory(
     )
 
     if (
-        isinstance(penalty_weight, bool)
-        or not isinstance(penalty_weight, (int, float))
+        isinstance(penalty_weight, (bool, np.bool_))
+        or not isinstance(
+            penalty_weight,
+            (Real, np.integer, np.floating),
+        )
         or not np.isfinite(penalty_weight)
         or penalty_weight < 0
     ):
@@ -494,7 +498,7 @@ def enoppy_problem_factory(
 
     actual_bounds = np.asarray(
         benchmark.bounds,
-        dtype=float,
+        dtype=object,
     )
 
     if actual_bounds.shape != (dimension, 2):
@@ -504,8 +508,8 @@ def enoppy_problem_factory(
         )
 
     actual_lower, actual_upper = validate_bounds(
-        actual_bounds[:, 0],
-        actual_bounds[:, 1],
+        actual_bounds[:, 0].tolist(),
+        actual_bounds[:, 1].tolist(),
         dimension,
     )
 

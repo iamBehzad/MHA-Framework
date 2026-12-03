@@ -102,6 +102,7 @@ def _validate_context(
     str,
     dict[str, Any],
     tuple,
+    dict[str, Any],
 ]:
     """Validate the fields required by this adapter."""
 

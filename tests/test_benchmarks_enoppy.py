@@ -119,6 +119,51 @@ class FakeBooleanOutputProblem(FakeSpringProblem):
         return np.array([True])
     
     
+    
+
+class FakeStringOutputProblem(FakeSpringProblem):
+
+    def evaluate(self, solution):
+        self.n_fe += 1
+        return np.array(["12.5"])
+
+
+class FakeNumpyFloatPenaltyProblem(FakeSpringProblem):
+
+    def __init__(self):
+        super().__init__()
+        self.w = np.float64(1e8)
+
+
+class FakeBooleanPenaltyProblem(FakeSpringProblem):
+
+    def __init__(self):
+        super().__init__()
+        self.w = np.bool_(True)
+
+
+class FakeBooleanBoundsProblem(FakeSpringProblem):
+
+    def __init__(self):
+        super().__init__()
+        self.bounds = [
+            (False, 2.0),
+            (0.25, 1.3),
+            (2.0, 15.0),
+        ]
+
+
+class FakeStringBoundsProblem(FakeSpringProblem):
+
+    def __init__(self):
+        super().__init__()
+        self.bounds = [
+            ("0.05", 2.0),
+            (0.25, 1.3),
+            (2.0, 15.0),
+        ]
+
+
 # ---------------------------------------------------------------------
 # Test context
 # ---------------------------------------------------------------------
@@ -181,6 +226,11 @@ def fake_enoppy(monkeypatch):
         FakeInvalidOutputProblem=FakeInvalidOutputProblem,
         FakeNonFiniteProblem=FakeNonFiniteProblem,
         FakeBooleanOutputProblem=FakeBooleanOutputProblem,
+        FakeStringOutputProblem=FakeStringOutputProblem,
+        FakeNumpyFloatPenaltyProblem=FakeNumpyFloatPenaltyProblem,
+        FakeBooleanPenaltyProblem=FakeBooleanPenaltyProblem,
+        FakeBooleanBoundsProblem=FakeBooleanBoundsProblem,
+        FakeStringBoundsProblem=FakeStringBoundsProblem,
     )
 
     monkeypatch.setattr(
@@ -633,6 +683,87 @@ def test_enoppy_factory_rejects_boolean_evaluation_output(fake_enoppy):
 
     assert tracker.fe_count == 1
     assert tracker.convergence == []
+
+
+
+def test_enoppy_factory_rejects_string_evaluation_output(fake_enoppy):
+
+    tracker = EvaluationTracker(None, "min")
+
+    context = make_context(
+        problem_class="FakeStringOutputProblem",
+    )
+
+    problem = enoppy_problem_factory(
+        context,
+        tracker,
+    )
+
+    with pytest.raises(
+        TypeError,
+        match="one numeric value",
+    ):
+        problem.obj_func(
+            np.array([1.0, 2.0, 3.0])
+        )
+
+    assert tracker.fe_count == 1
+    assert tracker.convergence == []
+
+
+def test_enoppy_factory_accepts_numpy_float_penalty_weight(fake_enoppy):
+
+    tracker = EvaluationTracker(None, "min")
+
+    context = make_context(
+        problem_class="FakeNumpyFloatPenaltyProblem",
+    )
+
+    problem = enoppy_problem_factory(
+        context,
+        tracker,
+    )
+
+    assert problem.metadata["constraint_handling"]["penalty_weight"] == 1e8
+
+
+def test_enoppy_factory_rejects_boolean_penalty_weight(fake_enoppy):
+
+    tracker = EvaluationTracker(None, "min")
+
+    context = make_context(
+        problem_class="FakeBooleanPenaltyProblem",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="penalty weight",
+    ):
+        enoppy_problem_factory(context, tracker)
+
+
+@pytest.mark.parametrize(
+    "problem_class",
+    [
+        "FakeBooleanBoundsProblem",
+        "FakeStringBoundsProblem",
+    ],
+)
+def test_enoppy_factory_rejects_invalid_provider_bounds(
+    fake_enoppy,
+    problem_class,
+):
+
+    tracker = EvaluationTracker(None, "min")
+
+    context = make_context(
+        problem_class=problem_class,
+    )
+
+    with pytest.raises(
+        (TypeError, ValueError),
+    ):
+        enoppy_problem_factory(context, tracker)
 
 # ---------------------------------------------------------------------
 # Multiprocessing compatibility
