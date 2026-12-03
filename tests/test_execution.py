@@ -14,6 +14,11 @@ from mha.execution import ExperimentRunner, TrialRunner
 from mha.storage import ResultStore
 from mha.validation import ResultValidator
 
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
+
+import mha.execution as execution_module
+
 
 # ---------------------------------------------------------------------
 # Module-level functions
@@ -680,6 +685,42 @@ def test_experiment_result_timing_is_valid(
     assert end.tzinfo is not None
     assert end >= start
 
+def test_sequential_orchestration_failure_fails_experiment(
+    experiment_runner,
+    store,
+    monkeypatch,
+):
+    def unexpected_failure(trial_context):
+        raise RuntimeError("Unexpected orchestration failure.")
+
+    monkeypatch.setattr(
+        experiment_runner.trial_runner,
+        "run",
+        unexpected_failure,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Unexpected orchestration failure",
+    ):
+        experiment_runner.run(
+            make_metadata(seeds=(42, 43)),
+            sphere_function,
+        )
+
+    saved_result = store.load_experiment_result(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    saved_trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert saved_result["status"] == "failed"
+    assert saved_result["execution_summary"]["finished_trials"] == 0
+    assert saved_trials == []
 
 # ---------------------------------------------------------------------
 # Resume and Retry
@@ -927,3 +968,230 @@ def test_parallel_execution_requires_at_least_two_workers(
 
     with pytest.raises(ValueError, match="n_jobs"):
         experiment_runner.run(metadata, sphere_function)
+
+def test_parallel_worker_infrastructure_failure_fails_experiment(
+    experiment_runner,
+    store,
+    monkeypatch,
+):
+    class FakeProcessPoolExecutor:
+
+        instances = []
+
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+            self.futures = []
+            self.shutdown_calls = []
+
+            self.__class__.instances.append(self)
+
+        def submit(self, function, *args, **kwargs):
+            future = Future()
+
+            if not self.futures:
+                future.set_exception(
+                    BrokenProcessPool(
+                        "Simulated worker process failure."
+                    )
+                )
+
+            self.futures.append(future)
+
+            return future
+
+        def shutdown(
+            self,
+            wait=True,
+            *,
+            cancel_futures=False,
+        ):
+            self.shutdown_calls.append(
+                {
+                    "wait": wait,
+                    "cancel_futures": cancel_futures,
+                }
+            )
+
+            if cancel_futures:
+                for future in self.futures:
+                    future.cancel()
+
+    monkeypatch.setattr(
+        execution_module,
+        "ProcessPoolExecutor",
+        FakeProcessPoolExecutor,
+    )
+
+    metadata = make_metadata(
+        seeds=(42, 43),
+        mode="parallel",
+        n_jobs=2,
+    )
+
+    with pytest.raises(
+        BrokenProcessPool,
+        match="Simulated worker process failure",
+    ):
+        experiment_runner.run(
+            metadata,
+            sphere_function,
+        )
+
+    saved_result = store.load_experiment_result(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    saved_trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    executor = FakeProcessPoolExecutor.instances[-1]
+
+    assert saved_result["status"] == "failed"
+    assert saved_result["execution_summary"]["finished_trials"] == 0
+    assert saved_trials == []
+
+    assert len(executor.futures) == 2
+
+    assert executor.futures[1].cancelled()
+
+    assert executor.shutdown_calls == [
+        {
+            "wait": True,
+            "cancel_futures": True,
+        }
+    ]
+    
+    
+def test_parallel_keyboard_interrupt_drains_running_workers(
+    experiment_runner,
+    store,
+    monkeypatch,
+):
+    class FakeProcessPoolExecutor:
+
+        instance = None
+
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+            self.futures = []
+            self.delayed_results = {}
+            self.shutdown_calls = []
+
+            FakeProcessPoolExecutor.instance = self
+
+        def submit(self, function, *args, **kwargs):
+            future = Future()
+            index = len(self.futures)
+
+            if index == 0:
+                # First Worker completes immediately.
+                future.set_result(function(*args, **kwargs))
+
+            elif index == 1:
+                # Second Worker is already running but its result
+                # becomes available only during shutdown.
+                future.set_running_or_notify_cancel()
+
+                self.delayed_results[future] = function(
+                    *args,
+                    **kwargs,
+                )
+
+            # Later Futures remain pending and can be cancelled.
+            self.futures.append(future)
+
+            return future
+
+        def shutdown(
+            self,
+            wait=True,
+            *,
+            cancel_futures=False,
+        ):
+            self.shutdown_calls.append(
+                {
+                    "wait": wait,
+                    "cancel_futures": cancel_futures,
+                }
+            )
+
+            # Simulate completion of already-running Workers.
+            for future, result in self.delayed_results.items():
+                if not future.done():
+                    future.set_result(result)
+
+    monkeypatch.setattr(
+        execution_module,
+        "ProcessPoolExecutor",
+        FakeProcessPoolExecutor,
+    )
+
+    wait_calls = 0
+
+    def interrupting_wait(futures, return_when):
+        nonlocal wait_calls
+
+        wait_calls += 1
+
+        if wait_calls == 1:
+            # Let the first Trial complete normally.
+            first_future = next(iter(futures))
+
+            return {first_future}, set(futures) - {first_future}
+
+        # Simulate Ctrl+C while waiting for the next completion.
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        execution_module,
+        "wait",
+        interrupting_wait,
+    )
+
+    metadata = make_metadata(
+        seeds=(42, 43, 44, 45),
+        mode="parallel",
+        n_jobs=2,
+    )
+
+    result = experiment_runner.run(
+        metadata,
+        sphere_function,
+    )
+
+    executor = FakeProcessPoolExecutor.instance
+
+    assert result.status == "interrupted"
+
+    assert result.execution_summary["total_trials"] == 4
+    assert result.execution_summary["finished_trials"] == 2
+    assert result.execution_summary["successful_trials"] == 2
+
+    assert [
+        item["seed"] for item in result.trial_results
+    ] == [42, 43]
+
+    saved_trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert len(saved_trials) == 2
+
+    # Only three Trials were submitted:
+    # two initially and one replacement after the first completion.
+    assert len(executor.futures) == 3
+
+    # The running Worker completed; the queued Worker was cancelled.
+    assert executor.futures[1].done()
+    assert executor.futures[2].cancelled()
+
+    assert executor.shutdown_calls == [
+        {
+            "wait": True,
+            "cancel_futures": True,
+        }
+    ]

@@ -8,7 +8,12 @@ import re
 import time
 import traceback
 
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    ProcessPoolExecutor,
+    wait,
+)
+
 from copy import deepcopy
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
@@ -184,25 +189,17 @@ def _execute_trial_worker(
     Top-level worker required by multiprocessing spawn.
 
     Workers never access ResultStore.
+
+    Expected Trial-level exceptions are handled by TrialRunner.
+    Unexpected exceptions are allowed to propagate to Future.result()
+    and are treated as infrastructure/orchestration failures.
     """
-    try:
-        result = trial_runner.run(trial_context)
+    result = trial_runner.run(trial_context)
 
-        return {
-            "success": True,
-            "result": result.to_dict(),
-        }
-
-    except Exception as exc:
-        return {
-            "success": False,
-            "error": {
-                "type": type(exc).__name__,
-                "message": str(exc),
-                "traceback": traceback.format_exc(),
-            },
-        }
-
+    return {
+        "success": True,
+        "result": result.to_dict(),
+    }
 
 # ---------------------------------------------------------------------
 # TrialRunner
@@ -1299,68 +1296,127 @@ class ExperimentRunner:
         mode: str,
         n_jobs: int,
     ):
-        """Yield Trial dictionaries from either execution mode."""
+        """
+        Yield Trial dictionaries from sequential or parallel execution.
+
+        Parallel execution uses bounded submission:
+        at most n_jobs Futures are active at any time.
+
+        On KeyboardInterrupt:
+        - no new Trials are submitted;
+        - pending Futures are cancelled;
+        - running Workers are allowed to finish;
+        - completed Worker results are collected before interruption
+          is propagated to ExperimentRunner.
+        """
 
         if mode == "sequential":
             for context in contexts:
-                try:
-                    result = self.trial_runner.run(context)
-                    trial_result = result.to_dict()
-
-                except Exception as exc:
-                    trial_result = self.trial_runner.make_worker_failure(
-                        context,
-                        {
-                            "type": type(exc).__name__,
-                            "message": str(exc),
-                            "traceback": traceback.format_exc(),
-                        },
-                    )
-
-                yield trial_result
-
-                if trial_result["execution"]["status"] == "interrupted":
-                    break
+                result = self.trial_runner.run(context)
+                yield result.to_dict()
 
             return
 
-        with ProcessPoolExecutor(max_workers=n_jobs) as executor:
-            future_to_context = {
-                executor.submit(
-                    _execute_trial_worker,
-                    self.trial_runner,
-                    context,
-                ): context
-                for context in contexts
-            }
+        executor = ProcessPoolExecutor(max_workers=n_jobs)
 
-            for future in as_completed(future_to_context):
-                context = future_to_context[future]
+        future_to_context = {}
+        next_context_index = 0
+        interrupted = False
+
+        def submit_next() -> bool:
+            nonlocal next_context_index
+
+            if next_context_index >= len(contexts):
+                return False
+
+            context = contexts[next_context_index]
+
+            future = executor.submit(
+                _execute_trial_worker,
+                self.trial_runner,
+                context,
+            )
+
+            future_to_context[future] = context
+            next_context_index += 1
+
+            return True
+
+        def collect_result(future) -> dict[str, Any]:
+            response = future.result()
+
+            if not isinstance(response, dict):
+                raise TypeError(
+                    "Worker must return a dictionary response."
+                )
+
+            if response.get("success") is not True:
+                raise RuntimeError(
+                    "Worker returned an unsuccessful execution response."
+                )
+
+            trial_result = response.get("result")
+
+            self.validator.validate_trial(trial_result)
+
+            return trial_result
+
+        try:
+            # Initially submit no more than n_jobs Trials.
+            for _ in range(min(n_jobs, len(contexts))):
+                submit_next()
+
+            while future_to_context:
 
                 try:
-                    response = future.result()
-
-                    if response.get("success") is True:
-                        trial_result = response["result"]
-                        self.validator.validate_trial(trial_result)
-                    else:
-                        trial_result = self.trial_runner.make_worker_failure(
-                            context,
-                            response["error"],
-                        )
-
-                except Exception as exc:
-                    trial_result = self.trial_runner.make_worker_failure(
-                        context,
-                        {
-                            "type": type(exc).__name__,
-                            "message": str(exc),
-                            "traceback": traceback.format_exc(),
-                        },
+                    completed, _ = wait(
+                        tuple(future_to_context),
+                        return_when=FIRST_COMPLETED,
                     )
+
+                except KeyboardInterrupt:
+                    interrupted = True
+                    break
+
+                for future in completed:
+                    future_to_context.pop(future)
+
+                    trial_result = collect_result(future)
+
+                    yield trial_result
+
+                    # Submit replacement work only after a result
+                    # has been yielded to the main process.
+                    submit_next()
+
+        except KeyboardInterrupt:
+            interrupted = True
+
+        finally:
+            # Cancel Futures that have not started.
+            for future in future_to_context:
+                if not future.done():
+                    future.cancel()
+
+            # Running Workers are allowed to finish.
+            executor.shutdown(
+                wait=True,
+                cancel_futures=True,
+            )
+
+        if interrupted:
+            # Collect results from Workers that were already running
+            # when the interruption occurred.
+            for future in list(future_to_context):
+                if future.cancelled():
+                    continue
+
+                trial_result = collect_result(future)
 
                 yield trial_result
 
+            # Let ExperimentRunner persist the interrupted state.
+            raise KeyboardInterrupt
 
     # -----------------------------------------------------------------
     # Persistence helpers
