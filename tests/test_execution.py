@@ -52,6 +52,33 @@ def wrong_tracker_factory(trial_context, tracker):
     return make_problem(trial_context, another_tracker)
 
 
+def wrong_bounds_factory(trial_context, tracker):
+    return OptimizationProblem(
+        name=trial_context["identity"]["problem"],
+        bounds=(-100, 100),
+        dimension=trial_context["configuration"]["dimension"],
+        minmax=trial_context["configuration"]["minmax"],
+        tracker=tracker,
+    )
+
+
+def seed_dependent_bounds_factory(trial_context, tracker):
+    seed = trial_context["identity"]["seed"]
+
+    bounds = (
+        (-10, 10)
+        if seed == 42
+        else (-100, 100)
+    )
+
+    return OptimizationProblem(
+        name=trial_context["identity"]["problem"],
+        bounds=bounds,
+        dimension=trial_context["configuration"]["dimension"],
+        minmax=trial_context["configuration"]["minmax"],
+        tracker=tracker,
+    )
+
 # ---------------------------------------------------------------------
 # Metadata builder
 # ---------------------------------------------------------------------
@@ -523,6 +550,31 @@ def test_preflight_rejects_problem_factory_failure_before_artifacts(
     assert inspection["metadata_exists"] is False
     assert inspection["experiment_result_exists"] is False
 
+def test_preflight_rejects_problem_bounds_mismatch_before_artifacts(
+    registry,
+    store,
+):
+    runner = ExperimentRunner(
+        TrialRunner(registry, wrong_bounds_factory),
+        store,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Problem bounds do not match",
+    ):
+        runner.run(
+            make_metadata(),
+            sphere_function,
+        )
+
+    inspection = store.inspect_experiment(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert inspection["metadata_exists"] is False
+    assert inspection["experiment_result_exists"] is False
 
 # ---------------------------------------------------------------------
 # Sequential ExperimentRunner

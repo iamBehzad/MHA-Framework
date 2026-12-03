@@ -240,6 +240,85 @@ class TrialRunner:
         self.problem_factory = problem_factory
         self.validator = validator or ResultValidator()
 
+    @staticmethod
+    def _validate_problem_contract(
+        problem: OptimizationProblem,
+        context: dict[str, Any],
+        tracker: EvaluationTracker,
+    ) -> None:
+        """
+        Validate the actual Problem against its Trial configuration.
+
+        This validation is performed both during Experiment preflight
+        and before every individual Trial optimization.
+        """
+
+        if not isinstance(problem, OptimizationProblem):
+            raise TypeError(
+                "Problem Factory must return an OptimizationProblem."
+            )
+
+        if problem.tracker is not tracker:
+            raise ValueError(
+                "The Problem must use the Tracker supplied by TrialRunner."
+            )
+
+        configuration = context["configuration"]
+        identity = context["identity"]
+
+        dimension = int(configuration["dimension"])
+        minmax = configuration["minmax"]
+        expected_name = identity["problem"]
+
+        if problem.dimension != dimension:
+            raise ValueError(
+                "Problem dimension does not match trial configuration."
+            )
+
+        if problem.minmax != minmax:
+            raise ValueError(
+                "Problem minmax does not match trial configuration."
+            )
+
+        if problem.name != expected_name:
+            raise ValueError(
+                "Problem name does not match trial configuration."
+            )
+
+        # Normalize the expected bounds.
+        expected_bounds = context["problem_data"]["bounds"]
+
+        if (
+            not isinstance(expected_bounds, (tuple, list))
+            or len(expected_bounds) != 2
+        ):
+            raise ValueError(
+                "Trial configuration bounds must contain "
+                "exactly lower and upper values."
+            )
+
+        expected_lower, expected_upper = validate_bounds(
+            expected_bounds[0],
+            expected_bounds[1],
+            dimension,
+        )
+
+        # Extract the actual normalized bounds from Mealpy Problem.
+        actual_lower, actual_upper = validate_bounds(
+            problem.lb,
+            problem.ub,
+            dimension,
+        )
+
+        # Exact comparison after canonical normalization.
+        if (
+            actual_lower != expected_lower
+            or actual_upper != expected_upper
+        ):
+            raise ValueError(
+                "Problem bounds do not match trial configuration."
+            )
+
     # -----------------------------------------------------------------
     # Context validation
     # -----------------------------------------------------------------
@@ -512,25 +591,11 @@ class TrialRunner:
             # Problem initialization
             problem = self.problem_factory(context, tracker)
 
-            if not isinstance(problem, OptimizationProblem):
-                raise TypeError(
-                    "problem_factory must return an OptimizationProblem."
-                )
-
-            if problem.tracker is not tracker:
-                raise ValueError(
-                    "The Problem must use the Tracker supplied by TrialRunner."
-                )
-
-            if problem.dimension != int(configuration["dimension"]):
-                raise ValueError(
-                    "Problem dimension does not match trial configuration."
-                )
-
-            if problem.minmax != minmax:
-                raise ValueError(
-                    "Problem minmax does not match trial configuration."
-                )
+            self._validate_problem_contract(
+                problem,
+                context,
+                tracker,
+            )
 
             # Optimizer initialization
             optimizer = self.algorithm_registry.create(
@@ -1074,30 +1139,11 @@ class ExperimentRunner:
             tracker,
         )
 
-        if not isinstance(problem, OptimizationProblem):
-            raise TypeError(
-                "Problem Factory preflight must return OptimizationProblem."
-            )
-
-        if problem.tracker is not tracker:
-            raise ValueError(
-                "Problem Factory preflight must use the supplied Tracker."
-            )
-
-        if problem.dimension != metadata["problem"]["dimension"]:
-            raise ValueError(
-                "Problem Factory dimension does not match metadata."
-            )
-
-        if problem.minmax != metadata["problem"]["minmax"]:
-            raise ValueError(
-                "Problem Factory minmax does not match metadata."
-            )
-
-        if problem.name != metadata["problem"]["name"]:
-            raise ValueError(
-                "Problem Factory name does not match metadata."
-            )
+        self.trial_runner._validate_problem_contract(
+            problem,
+            context,
+            tracker,
+        )
 
         if metadata["execution"]["mode"] == "parallel":
             try:
