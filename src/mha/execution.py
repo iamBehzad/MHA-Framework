@@ -270,6 +270,20 @@ class TrialRunner:
                 "The Problem must use the Tracker supplied by TrialRunner."
             )
 
+        if not callable(tracker.objective_function):
+            raise ValueError(
+                "Problem Factory must bind an objective_function "
+                "to the supplied Tracker."
+            )
+
+        if problem.objective_function is not tracker.objective_function:
+            raise ValueError(
+                "Problem objective_function must reference the objective "
+                "bound to the supplied Tracker. Bind the objective before "
+                "constructing OptimizationProblem."
+            )
+
+
         configuration = context["configuration"]
         identity = context["identity"]
 
@@ -425,8 +439,15 @@ class TrialRunner:
         if not _is_integer(budget["max_fe"], minimum=1):
             raise ValueError("budget.max_fe must be a positive integer.")
 
-        if not callable(trial_context["objective_function"]):
-            raise TypeError("objective_function must be callable.")
+        objective_function = trial_context["objective_function"]
+
+        if (
+            objective_function is not None
+            and not callable(objective_function)
+        ):
+            raise TypeError(
+                "objective_function must be callable or None."
+            )
 
         if not isinstance(problem_data, dict):
             raise TypeError("problem_data must be a dictionary.")
@@ -1042,7 +1063,7 @@ class ExperimentRunner:
     def _build_trial_context(
         metadata: dict[str, Any],
         seed: int,
-        objective_function: Callable,
+        objective_function: Callable | None,
     ) -> dict[str, Any]:
 
         experiment = metadata["experiment"]
@@ -1085,7 +1106,7 @@ class ExperimentRunner:
     def _preflight(
         self,
         metadata: dict[str, Any],
-        objective_function: Callable,
+        objective_function: Callable | None,
     ) -> None:
 
         algorithm_config = metadata["algorithm"]
@@ -1497,7 +1518,7 @@ class ExperimentRunner:
     def run(
         self,
         metadata: dict[str, Any],
-        objective_function: Callable,
+        objective_function: Callable | None = None,
         *,
         resume: bool = False,
         retry_failed: bool = False,
@@ -1505,8 +1526,13 @@ class ExperimentRunner:
 
         metadata = self._validate_metadata(metadata)
 
-        if not callable(objective_function):
-            raise TypeError("objective_function must be callable.")
+        if (
+            objective_function is not None
+            and not callable(objective_function)
+        ):
+            raise TypeError(
+                "objective_function must be callable or None."
+            )
 
         if not isinstance(resume, bool):
             raise TypeError("resume must be a boolean.")

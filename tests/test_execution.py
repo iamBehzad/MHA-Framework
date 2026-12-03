@@ -106,6 +106,104 @@ def seed_dependent_bounds_factory(trial_context, tracker):
         tracker=tracker,
     )
 
+
+def factory_driven_problem(trial_context, tracker):
+    benchmark = SphereBenchmark()
+
+    tracker.bind_objective_function(
+        benchmark.evaluate
+    )
+
+    return OptimizationProblem(
+        name=trial_context["identity"]["problem"],
+        bounds=trial_context["problem_data"]["bounds"],
+        dimension=trial_context["configuration"]["dimension"],
+        minmax=trial_context["configuration"]["minmax"],
+        tracker=tracker,
+        metadata=trial_context["problem_data"].get("metadata", {}),
+    )
+
+
+class SphereBenchmark:
+    def __init__(self):
+        self.n_fe = 0
+
+    def evaluate(self, solution):
+        self.n_fe += 1
+        return float(np.sum(np.asarray(solution) ** 2))
+    
+    
+    
+def test_factory_driven_objective_execution(store):
+    registry = AlgorithmRegistry()
+    registry.register("DE", DE.OriginalDE)
+
+    custom_trial_runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=factory_driven_problem,
+    )
+
+    runner = ExperimentRunner(
+        trial_runner=custom_trial_runner,
+        result_store=store,
+    )
+
+    metadata = make_metadata(
+        seeds=(42,),
+        max_fe=40,
+    )
+
+    result = runner.run(metadata)
+
+    assert result.status == "completed"
+    assert result.execution_summary["successful_trials"] == 1
+
+    saved_trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+
+    assert len(saved_trials) == 1
+
+    trial = saved_trials[0]
+
+    assert trial["execution"]["status"] == "success"
+    assert trial["optimization"]["best_fitness"] is not None
+    assert trial["optimization"]["best_solution"] is not None
+
+    assert (
+        trial["budget"]["actual_fe"]
+        == len(trial["convergence"])
+    )
+
+    assert trial["budget"]["actual_fe"] >= 40
+
+    assert ResultValidator().validate_trial(trial)    
+    
+    
+def test_factory_must_bind_objective_before_problem_creation(
+    store,
+):
+    registry = AlgorithmRegistry()
+    registry.register("DE", DE.OriginalDE)
+
+    runner = ExperimentRunner(
+        trial_runner=TrialRunner(
+            algorithm_registry=registry,
+            problem_factory=make_problem,
+        ),
+        result_store=store,
+    )
+
+    metadata = make_metadata(seeds=(42,))
+
+    with pytest.raises(
+        ValueError,
+        match="Problem Factory must bind an objective_function",
+    ):
+        runner.run(metadata)
+        
+        
 # ---------------------------------------------------------------------
 # Metadata builder
 # ---------------------------------------------------------------------
@@ -553,7 +651,7 @@ def test_invalid_max_fe_is_rejected(trial_runner):
 def test_invalid_objective_function_is_rejected(trial_runner):
     with pytest.raises(TypeError, match="objective_function"):
         trial_runner.run(
-            make_context(objective_function=None)
+            make_context(objective_function=123)
         )
 
 

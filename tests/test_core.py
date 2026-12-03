@@ -10,6 +10,8 @@ from mha.core import (
     ExperimentResult,
 )
 
+from mha.core import EvaluationTracker
+
 
 # ---------------------------------------------------------------------
 # Bounds validation
@@ -659,3 +661,61 @@ def test_experiment_result_default_fields():
     assert data["status"] == "created"
     assert data["trial_results"] == []
     assert data["artifacts"] == {}
+
+def test_tracker_can_bind_objective_function():
+    tracker = EvaluationTracker()
+
+    tracker.bind_objective_function(
+        lambda x: float(np.sum(x ** 2))
+    )
+
+    fitness = tracker.evaluate(
+        np.array([1.0, 2.0])
+    )
+
+    assert fitness == 5.0
+    assert tracker.fe_count == 1
+    assert tracker.best_fitness == 5.0
+
+
+def test_tracker_rejects_non_callable_objective():
+    tracker = EvaluationTracker()
+
+    with pytest.raises(TypeError):
+        tracker.bind_objective_function(123)
+
+
+def test_tracker_rejects_second_objective_binding():
+    tracker = EvaluationTracker(
+        objective_function=lambda x: float(np.sum(x ** 2))
+    )
+
+    with pytest.raises(RuntimeError):
+        tracker.bind_objective_function(
+            lambda x: float(np.sum(x))
+        )
+
+
+def test_tracker_rejects_binding_after_evaluation():
+    tracker = EvaluationTracker(
+        objective_function=lambda x: float(np.sum(x ** 2))
+    )
+
+    tracker.evaluate(np.array([1.0, 2.0]))
+
+    with pytest.raises(RuntimeError):
+        tracker.bind_objective_function(
+            lambda x: float(np.sum(x))
+        )
+
+
+def test_tracker_rejects_evaluation_without_objective():
+    tracker = EvaluationTracker()
+
+    with pytest.raises(RuntimeError):
+        tracker.evaluate(np.array([1.0, 2.0]))
+
+    assert tracker.fe_count == 0
+    assert tracker.best_fitness is None
+    assert tracker.best_solution is None
+    assert tracker.convergence == []

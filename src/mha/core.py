@@ -134,6 +134,7 @@ def validate_bounds(lower, upper, dimension: int):
     return lower_values, upper_values
 
 
+
 class EvaluationTracker:
     """
     Tracks objective function evaluations and the best solution.
@@ -145,12 +146,15 @@ class EvaluationTracker:
 
     def __init__(
         self,
-        objective_function,
+        objective_function=None,
         minmax: str = "min",
     ):
-        if not callable(objective_function):
+        if (
+            objective_function is not None
+            and not callable(objective_function)
+        ):
             raise TypeError(
-                "objective_function must be callable."
+                "objective_function must be callable or None."
             )
 
         if minmax not in ("min", "max"):
@@ -165,6 +169,34 @@ class EvaluationTracker:
         self.best_fitness = None
         self.best_solution = None
         self.convergence = []
+
+    def bind_objective_function(
+        self,
+        objective_function,
+    ) -> None:
+        """
+        Bind an objective function before the first evaluation.
+
+        An objective function can only be bound once.
+        Replacing an existing objective function is not allowed.
+        """
+
+        if not callable(objective_function):
+            raise TypeError(
+                "objective_function must be callable."
+            )
+
+        if self.fe_count > 0:
+            raise RuntimeError(
+                "Cannot bind objective_function after evaluations have started."
+            )
+
+        if self.objective_function is not None:
+            raise RuntimeError(
+                "An objective_function is already bound."
+            )
+
+        self.objective_function = objective_function
 
     def _is_better(self, fitness: float) -> bool:
         """Check whether a fitness improves the current best."""
@@ -208,6 +240,11 @@ class EvaluationTracker:
         the best solution or convergence history.
         """
 
+        if self.objective_function is None:
+            raise RuntimeError(
+                "No objective_function has been bound to the tracker."
+            )
+
         candidate = np.asarray(solution).copy()
 
         self.fe_count += 1
@@ -230,7 +267,6 @@ class EvaluationTracker:
         )
 
         return fitness
-
 
 class OptimizationProblem(Problem):
     """
