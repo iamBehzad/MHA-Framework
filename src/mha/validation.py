@@ -17,6 +17,13 @@ class ResultValidator:
 
     SCHEMA_VERSION = "1.0"
 
+    TRIAL_SCHEMA_VERSIONS = {
+        "1.0",
+        "1.1",
+    }
+
+    EXPERIMENT_SCHEMA_VERSION = "1.0"
+
     TRIAL_STATUSES = {
         "success",
         "failed",
@@ -351,12 +358,13 @@ class ResultValidator:
         for key in sorted(required_top_level - data.keys()):
             errors.append(f"Missing required field: '{key}'.")
 
-        if "schema_version" in data:
-            if data["schema_version"] != self.SCHEMA_VERSION:
-                errors.append(
-                    f"Unsupported schema_version: "
-                    f"{data['schema_version']!r}."
-                )
+        trial_schema_version = data.get("schema_version")
+
+        if trial_schema_version not in self.TRIAL_SCHEMA_VERSIONS:
+            errors.append(
+                f"Unsupported TrialResult schema_version: "
+                f"{trial_schema_version!r}."
+            )
 
         identity = self._check_mapping(
             data,
@@ -370,6 +378,11 @@ class ResultValidator:
             "configuration",
             {"algorithm_name", "problem_name"},
             errors,
+            optional=(
+                {"minmax"}
+                if trial_schema_version == "1.1"
+                else None
+            ),
         )
 
         execution = self._check_mapping(
@@ -433,6 +446,14 @@ class ResultValidator:
                         "a non-empty string."
                     )
 
+        if configuration is not None:
+            if trial_schema_version == "1.1":
+                minmax = configuration.get("minmax")
+
+                if minmax not in ("min", "max"):
+                    errors.append(
+                        "configuration.minmax must be 'min' or 'max'."
+                    )
         # Execution
         status = None
 
@@ -581,6 +602,33 @@ class ResultValidator:
                 continue
 
             valid_convergence.append((fe, float(fitness)))
+            
+        # Convergence monotonicity
+        if (
+            trial_schema_version == "1.1"
+            and configuration is not None
+            and configuration.get("minmax") in ("min", "max")
+        ):
+            minmax = configuration["minmax"]
+
+            for index in range(1, len(valid_convergence)):
+                previous_fitness = valid_convergence[index - 1][1]
+                current_fitness = valid_convergence[index][1]
+
+                if minmax == "min" and current_fitness > previous_fitness:
+                    errors.append(
+                        "Convergence fitness must be non-increasing "
+                        "for minimization."
+                    )
+                    break
+
+                if minmax == "max" and current_fitness < previous_fitness:
+                    errors.append(
+                        "Convergence fitness must be non-decreasing "
+                        "for maximization."
+                    )
+                    break            
+            
 
         for index in range(1, len(valid_convergence)):
             if valid_convergence[index][0] <= valid_convergence[index - 1][0]:
@@ -608,6 +656,22 @@ class ResultValidator:
                 errors.append(
                     "A successful trial must have exactly one "
                     "convergence record per actual FE."
+                )
+
+
+        if status == "success" and self._is_integer(
+            actual_fe,
+            minimum=0,
+        ):
+            expected_fes = list(range(1, actual_fe + 1))
+            actual_fes = [
+                fe for fe, _ in valid_convergence
+            ]
+
+            if actual_fes != expected_fes:
+                errors.append(
+                    "A successful trial must contain consecutive "
+                    "convergence FE values from 1 to actual_fe."
                 )
 
         # A successful trial must have a final convergence value
@@ -682,7 +746,10 @@ class ResultValidator:
             errors.append(f"Missing required field: '{key}'.")
 
         if "schema_version" in data:
-            if data["schema_version"] != self.SCHEMA_VERSION:
+            if (
+                data["schema_version"]
+                != self.EXPERIMENT_SCHEMA_VERSION
+            ):
                 errors.append(
                     f"Unsupported schema_version: "
                     f"{data['schema_version']!r}."

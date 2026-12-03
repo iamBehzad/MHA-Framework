@@ -506,6 +506,7 @@ class TrialRunner:
             configuration={
                 "algorithm_name": identity["algorithm"],
                 "problem_name": identity["problem"],
+                "minmax": configuration["minmax"],
             },
             execution={
                 "status": status,

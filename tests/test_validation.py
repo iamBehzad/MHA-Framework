@@ -14,15 +14,16 @@ def validator():
 @pytest.fixture
 def valid_trial():
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "identity": {
             "experiment_id": "exp_001",
             "trial_id": "trial_42",
             "seed": 42,
         },
         "configuration": {
-            "algorithm_name": "OriginalDE",
-            "problem_name": "Sphere_3D",
+            "algorithm_name": "TestAlgorithm",
+            "problem_name": "TestProblem",
+            "minmax": "min",
         },
         "execution": {
             "status": "success",
@@ -1075,3 +1076,81 @@ def test_failed_trial_allows_shorter_convergence(
     failed_trial["budget"]["internal_fe"] = 3
 
     assert validator.validate_trial(failed_trial) is True
+    
+def test_minimize_convergence_must_be_non_increasing(
+    validator,
+    valid_trial,
+):
+    valid_trial["configuration"]["minmax"] = "min"
+
+    valid_trial["convergence"][1]["best_fitness"] = 10.0
+
+    with pytest.raises(
+        ValueError,
+        match="non-increasing for minimization",
+    ):
+        validator.validate_trial(valid_trial)
+        
+def test_maximize_convergence_must_be_non_decreasing(
+    validator,
+    valid_trial,
+):
+    valid_trial["configuration"]["minmax"] = "max"
+
+    valid_trial["convergence"] = [
+        {
+            "fe": fe,
+            "best_fitness": (
+                2.0 if fe < 25
+                else 5.0 if fe < 100
+                else 9.0
+            ),
+        }
+        for fe in range(1, 101)
+    ]
+
+    valid_trial["optimization"]["best_fitness"] = 9.0
+
+    valid_trial["convergence"][1]["best_fitness"] = 1.0
+
+    with pytest.raises(
+        ValueError,
+        match="non-decreasing for maximization",
+    ):
+        validator.validate_trial(valid_trial)
+        
+def test_successful_trial_requires_consecutive_fe_values(
+    validator,
+    valid_trial,
+):
+    valid_trial["convergence"][1]["fe"] = 3
+
+    with pytest.raises(
+        ValueError,
+        match="consecutive convergence FE values",
+    ):
+        validator.validate_trial(valid_trial)
+        
+        
+def test_legacy_v1_trial_without_minmax_is_supported(
+    validator,
+    valid_trial,
+):
+    valid_trial["schema_version"] = "1.0"
+    valid_trial["configuration"].pop("minmax")
+
+    assert validator.validate_trial(valid_trial) is True
+    
+def test_v11_trial_requires_minmax(
+    validator,
+    valid_trial,
+):
+    valid_trial["configuration"].pop("minmax")
+
+    with pytest.raises(
+        ValueError,
+        match="configuration.minmax",
+    ):
+        validator.validate_trial(valid_trial)
+
+

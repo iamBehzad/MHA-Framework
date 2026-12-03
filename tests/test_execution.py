@@ -263,6 +263,7 @@ def test_trial_runner_executes_real_mealpy_algorithm(trial_runner):
     assert result.configuration == {
         "algorithm_name": "DE",
         "problem_name": "Sphere",
+        "minmax": "min",
     }
 
     assert result.optimization["best_fitness"] is not None

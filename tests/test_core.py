@@ -481,6 +481,7 @@ def test_trial_result_to_dict():
         configuration={
             "algorithm_name": "OriginalDE",
             "problem_name": "Sphere",
+            "minmax": "min",
         },
         execution={
             "status": "success",
@@ -522,7 +523,7 @@ def test_trial_result_to_dict():
     data = result.to_dict()
 
     assert isinstance(data, dict)
-    assert data["schema_version"] == "1.0"
+    assert data["schema_version"] == "1.1"
 
     assert data["identity"] == {
         "experiment_id": "exp_001",
@@ -533,6 +534,7 @@ def test_trial_result_to_dict():
     assert data["configuration"] == {
         "algorithm_name": "OriginalDE",
         "problem_name": "Sphere",
+        "minmax": "min",
     }
 
     assert data["execution"]["runtime"] == 1.0

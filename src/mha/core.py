@@ -324,7 +324,7 @@ class TrialResult:
     Stores the complete result of one optimization trial.
 
     The top-level structure follows FROZEN v1.0.
-
+    The top-level structure follows TrialResult schema v1.1.
     Detailed nested validation and strict unknown-key checking
     are handled by ResultValidator.
     """
@@ -340,7 +340,7 @@ class TrialResult:
     error: dict[str, Any] | None = None
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
-    schema_version: str = "1.0"
+    schema_version: str = "1.1"
 
     def to_dict(self) -> dict[str, Any]:
         """
