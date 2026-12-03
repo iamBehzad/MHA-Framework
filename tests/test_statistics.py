@@ -1,5 +1,6 @@
 
 import copy
+from unittest import result
 
 import pytest
 
@@ -326,3 +327,175 @@ def test_algorithm_and_problem_order_is_deterministic():
         [1.0, 2.0, 3.0],
         [10.0, 20.0, 30.0],
     ]
+
+
+def make_prepared_for_friedman(
+    rank_matrix=None,
+    algorithm_ids=None,
+    problem_ids=None,
+):
+    if algorithm_ids is None:
+        algorithm_ids = [
+            "algorithm_A",
+            "algorithm_B",
+            "algorithm_C",
+        ]
+
+    if problem_ids is None:
+        problem_ids = [
+            "problem_1",
+            "problem_2",
+            "problem_3",
+        ]
+
+    if rank_matrix is None:
+        rank_matrix = [
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+        ]
+
+    return {
+        "algorithm_ids": algorithm_ids,
+        "problem_ids": problem_ids,
+        "rank_matrix": rank_matrix,
+    }
+
+
+def test_friedman_returns_expected_results():
+    prepared = make_prepared_for_friedman()
+
+    result = StatisticalAnalyzer.friedman(prepared)
+
+    assert result["test"] == "friedman"
+    assert result["status"] == "available"
+
+    assert result["statistic"] == pytest.approx(6.0)
+    assert result["p_value"] == pytest.approx(  0.049787, abs=1e-7)
+    assert result["degrees_of_freedom"] == 2
+
+    assert result["kendall_w"] == pytest.approx(1.0)
+    assert result["significant"] is True
+
+
+def test_friedman_respects_custom_alpha():
+    prepared = make_prepared_for_friedman()
+
+    result = StatisticalAnalyzer.friedman(
+        prepared,
+        alpha=0.01,
+    )
+
+    assert result["alpha"] == 0.01
+    assert result["significant"] is False
+
+
+def test_friedman_requires_at_least_three_algorithms():
+    prepared = make_prepared_for_friedman(
+        algorithm_ids=[
+            "algorithm_A",
+            "algorithm_B",
+        ],
+        rank_matrix=[
+            [1.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 2.0],
+        ],
+    )
+
+    result = StatisticalAnalyzer.friedman(prepared)
+
+    assert result["status"] == "not_available"
+    assert "three algorithms" in result["reason"]
+    assert result["statistic"] is None
+    assert result["p_value"] is None
+
+
+def test_friedman_requires_at_least_three_problems():
+    prepared = make_prepared_for_friedman(
+        problem_ids=[
+            "problem_1",
+            "problem_2",
+        ],
+        rank_matrix=[
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 3.0],
+        ],
+    )
+
+    result = StatisticalAnalyzer.friedman(prepared)
+
+    assert result["status"] == "not_available"
+    assert "three complete problems" in result["reason"]
+
+
+def test_friedman_handles_identical_ranks():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[
+            [2.0, 2.0, 2.0],
+            [2.0, 2.0, 2.0],
+            [2.0, 2.0, 2.0],
+        ],
+    )
+
+    result = StatisticalAnalyzer.friedman(prepared)
+
+    assert result["status"] == "not_available"
+    assert "No rank variation" in result["reason"]
+    assert result["statistic"] is None
+    assert result["p_value"] is None
+
+
+def test_friedman_rejects_invalid_alpha():
+    prepared = make_prepared_for_friedman()
+
+    for alpha in (0, 1, -0.1, 1.1, float("nan"), True):
+        with pytest.raises(ValueError, match="alpha"):
+            StatisticalAnalyzer.friedman(
+                prepared,
+                alpha=alpha,
+            )
+
+
+def test_friedman_rejects_invalid_rank_matrix_shape():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[
+            [1.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 2.0],
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="exactly one rank per algorithm",
+    ):
+        StatisticalAnalyzer.friedman(prepared)
+
+
+def test_friedman_rejects_non_finite_ranks():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[
+            [1.0, 2.0, 3.0],
+            [1.0, float("nan"), 3.0],
+            [1.0, 2.0, 3.0],
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="finite values",
+    ):
+        StatisticalAnalyzer.friedman(prepared)
+
+
+def test_friedman_result_is_json_serializable():
+    import json
+
+    prepared = make_prepared_for_friedman()
+
+    result = StatisticalAnalyzer.friedman(prepared)
+
+    serialized = json.dumps(result)
+
+    assert isinstance(serialized, str)
