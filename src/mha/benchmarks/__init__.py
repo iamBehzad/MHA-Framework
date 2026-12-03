@@ -7,7 +7,9 @@ corresponding adapter factories.
 """
 
 from mha.benchmarks.opfunu import opfunu_problem_factory
+from mha.benchmarks.enoppy import enoppy_problem_factory
 
 __all__ = [
     "opfunu_problem_factory",
+    "enoppy_problem_factory",
 ]
