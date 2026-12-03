@@ -8,10 +8,6 @@ import numpy as np
 from mealpy import FloatVar, Problem
 
 
-# ---------------------------------------------------------------------
-# Bounds validation
-# ---------------------------------------------------------------------
-
 def _validate_dimension(dimension: int) -> int:
     """Validate and normalize the optimization dimension."""
 
@@ -38,7 +34,9 @@ def _normalize_bound(value, name: str):
 
     elif isinstance(value, np.ndarray):
         if value.ndim != 1:
-            raise ValueError(f"{name} must be a one-dimensional array.")
+            raise ValueError(
+                f"{name} must be a one-dimensional array."
+            )
         values = tuple(value.tolist())
 
     elif isinstance(value, (list, tuple)):
@@ -46,7 +44,8 @@ def _normalize_bound(value, name: str):
 
     else:
         raise TypeError(
-            f"{name} must be a real scalar, list, tuple, or 1D NumPy array."
+            f"{name} must be a real scalar, list, tuple, "
+            "or 1D NumPy array."
         )
 
     if not values:
@@ -56,19 +55,28 @@ def _normalize_bound(value, name: str):
 
     for index, item in enumerate(values):
         if isinstance(item, (bool, np.bool_)):
-            raise TypeError(f"{name}[{index}] must not be boolean.")
+            raise TypeError(
+                f"{name}[{index}] must not be boolean."
+            )
 
         if not isinstance(item, Real):
-            raise TypeError(f"{name}[{index}] must be a real number.")
+            raise TypeError(
+                f"{name}[{index}] must be a real number."
+            )
 
         number = float(item)
 
         if not math.isfinite(number):
-            raise ValueError(f"{name}[{index}] must be finite.")
+            raise ValueError(
+                f"{name}[{index}] must be finite."
+            )
 
         normalized.append(number)
 
-    return tuple(normalized), len(values) == 1 and isinstance(value, Real)
+    return (
+        tuple(normalized),
+        len(values) == 1 and isinstance(value, Real),
+    )
 
 
 def validate_bounds(lower, upper, dimension: int):
@@ -82,8 +90,15 @@ def validate_bounds(lower, upper, dimension: int):
 
     dimension = _validate_dimension(dimension)
 
-    lower_values, lower_is_scalar = _normalize_bound(lower, "lower")
-    upper_values, upper_is_scalar = _normalize_bound(upper, "upper")
+    lower_values, lower_is_scalar = _normalize_bound(
+        lower,
+        "lower",
+    )
+
+    upper_values, upper_is_scalar = _normalize_bound(
+        upper,
+        "upper",
+    )
 
     if lower_is_scalar != upper_is_scalar:
         raise TypeError(
@@ -107,7 +122,9 @@ def validate_bounds(lower, upper, dimension: int):
                 f"does not match dimension ({dimension})."
             )
 
-    for index, (lb, ub) in enumerate(zip(lower_values, upper_values)):
+    for index, (lb, ub) in enumerate(
+        zip(lower_values, upper_values)
+    ):
         if lb >= ub:
             raise ValueError(
                 f"Invalid bounds at dimension {index}: "
@@ -116,10 +133,6 @@ def validate_bounds(lower, upper, dimension: int):
 
     return lower_values, upper_values
 
-
-# ---------------------------------------------------------------------
-# Evaluation tracking
-# ---------------------------------------------------------------------
 
 class EvaluationTracker:
     """
@@ -130,12 +143,20 @@ class EvaluationTracker:
         the objective function. Failed evaluations still count.
     """
 
-    def __init__(self, objective_function, minmax: str = "min"):
+    def __init__(
+        self,
+        objective_function,
+        minmax: str = "min",
+    ):
         if not callable(objective_function):
-            raise TypeError("objective_function must be callable.")
+            raise TypeError(
+                "objective_function must be callable."
+            )
 
         if minmax not in ("min", "max"):
-            raise ValueError("minmax must be either 'min' or 'max'.")
+            raise ValueError(
+                "minmax must be either 'min' or 'max'."
+            )
 
         self.objective_function = objective_function
         self.minmax = minmax
@@ -161,15 +182,21 @@ class EvaluationTracker:
         """Validate and normalize a scalar objective value."""
 
         if isinstance(value, (bool, np.bool_)):
-            raise TypeError("Objective function must return a numeric scalar.")
+            raise TypeError(
+                "Objective function must return a numeric scalar."
+            )
 
         if not isinstance(value, Real):
-            raise TypeError("Objective function must return a numeric scalar.")
+            raise TypeError(
+                "Objective function must return a numeric scalar."
+            )
 
         fitness = float(value)
 
         if not math.isfinite(fitness):
-            raise ValueError("Objective function returned a non-finite value.")
+            raise ValueError(
+                "Objective function returned a non-finite value."
+            )
 
         return fitness
 
@@ -185,7 +212,10 @@ class EvaluationTracker:
 
         self.fe_count += 1
 
-        raw_fitness = self.objective_function(candidate.copy())
+        raw_fitness = self.objective_function(
+            candidate.copy()
+        )
+
         fitness = self._validate_fitness(raw_fitness)
 
         if self._is_better(fitness):
@@ -201,10 +231,6 @@ class EvaluationTracker:
 
         return fitness
 
-
-# ---------------------------------------------------------------------
-# Mealpy problem adapter
-# ---------------------------------------------------------------------
 
 class OptimizationProblem(Problem):
     """
@@ -223,13 +249,19 @@ class OptimizationProblem(Problem):
         metadata=None,
     ):
         if not isinstance(name, str) or not name.strip():
-            raise ValueError("name must be a non-empty string.")
+            raise ValueError(
+                "name must be a non-empty string."
+            )
 
         if not isinstance(tracker, EvaluationTracker):
-            raise TypeError("tracker must be an EvaluationTracker instance.")
+            raise TypeError(
+                "tracker must be an EvaluationTracker instance."
+            )
 
         if minmax not in ("min", "max"):
-            raise ValueError("minmax must be either 'min' or 'max'.")
+            raise ValueError(
+                "minmax must be either 'min' or 'max'."
+            )
 
         if tracker.minmax != minmax:
             raise ValueError(
@@ -238,7 +270,8 @@ class OptimizationProblem(Problem):
 
         if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
             raise TypeError(
-                "bounds must contain exactly two elements: (lower, upper)."
+                "bounds must contain exactly two elements: "
+                "(lower, upper)."
             )
 
         dimension = _validate_dimension(dimension)
@@ -250,11 +283,15 @@ class OptimizationProblem(Problem):
         )
 
         if metadata is not None and not isinstance(metadata, dict):
-            raise TypeError("metadata must be a dictionary or None.")
+            raise TypeError(
+                "metadata must be a dictionary or None."
+            )
 
         self.objective_function = tracker.objective_function
         self.tracker = tracker
-        self.metadata = dict(metadata) if metadata is not None else {}
+        self.metadata = (
+            dict(metadata) if metadata is not None else {}
+        )
 
         self.dimension = dimension
         self.name = name.strip()
@@ -281,17 +318,15 @@ class OptimizationProblem(Problem):
         return self.tracker.evaluate(solution)
 
 
-# ---------------------------------------------------------------------
-# Result models
-# ---------------------------------------------------------------------
-
 @dataclass
 class TrialResult:
     """
     Stores the complete result of one optimization trial.
 
-    The nested dictionaries follow the TrialResult schema.
-    Detailed validation is handled by ResultValidator.
+    The top-level structure follows FROZEN v1.0.
+
+    Detailed nested validation and strict unknown-key checking
+    are handled by ResultValidator.
     """
 
     identity: dict[str, Any]
@@ -308,7 +343,13 @@ class TrialResult:
     schema_version: str = "1.0"
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert the result into a plain Python dictionary."""
+        """
+        Convert the result into a plain Python dictionary.
+
+        The schema_version field is always serialized.
+        The error field is always serialized, including when None.
+        Diagnostics is serialized as an empty dictionary by default.
+        """
 
         return asdict(self)
 
@@ -316,19 +357,28 @@ class TrialResult:
 @dataclass
 class ExperimentResult:
     """
-    Stores the execution summary and trial references of an experiment.
+    Stores the execution summary and trial references
+    of one experiment.
+
+    The structure follows FROZEN v1.0.
     """
 
-    identity: dict[str, Any]
+    experiment_id: str
     status: str
     execution_summary: dict[str, Any]
     timing: dict[str, Any]
     trial_results: list[dict[str, Any]]
+
     artifacts: dict[str, Any] = field(default_factory=dict)
 
     schema_version: str = "1.0"
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert the result into a plain Python dictionary."""
+        """
+        Convert the result into a plain Python dictionary.
+
+        The serialized structure contains experiment_id directly
+        at the top level, not inside an identity dictionary.
+        """
 
         return asdict(self)

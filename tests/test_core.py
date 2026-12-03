@@ -7,8 +7,13 @@ from mha.core import (
     OptimizationProblem,
     validate_bounds,
     TrialResult,
-    ExperimentResult
+    ExperimentResult,
 )
+
+
+# ---------------------------------------------------------------------
+# Bounds validation
+# ---------------------------------------------------------------------
 
 def test_scalar_bounds_are_expanded():
     lower, upper = validate_bounds(-5, 5, 3)
@@ -90,8 +95,9 @@ def test_integer_bounds_are_normalized_to_float():
     assert all(isinstance(value, float) for value in upper)
 
 
-from mha.core import EvaluationTracker
-
+# ---------------------------------------------------------------------
+# Evaluation tracking
+# ---------------------------------------------------------------------
 
 def test_tracker_counts_evaluations():
     tracker = EvaluationTracker(lambda x: np.sum(x ** 2))
@@ -247,6 +253,10 @@ def test_tracker_calls_objective_once_per_evaluation():
     assert tracker.fe_count == 1
 
 
+# ---------------------------------------------------------------------
+# Mealpy problem adapter
+# ---------------------------------------------------------------------
+
 def test_optimization_problem_initialization():
     tracker = EvaluationTracker(lambda x: np.sum(x ** 2))
 
@@ -393,7 +403,6 @@ def test_problem_rejects_invalid_bounds():
 
 
 def test_mealpy_de_integration():
-    import numpy as np
     from mealpy import DE
 
     dimension = 10
@@ -431,28 +440,20 @@ def test_mealpy_de_integration():
         termination={"max_fe": requested_fe},
     )
 
-    # 1. Every objective call must pass through the tracker.
     assert len(objective_calls) == tracker.fe_count
-
-    # 2. Every valid evaluation must have a convergence record.
     assert len(tracker.convergence) == tracker.fe_count
-
-    # 3. The FE budget must be reached.
     assert tracker.fe_count >= requested_fe
 
-    # 4. Tracker and Mealpy must agree on the best fitness.
     assert np.isclose(
         tracker.best_fitness,
         best_agent.target.fitness,
     )
 
-    # 5. Their best solutions must also agree.
     assert np.allclose(
         tracker.best_solution,
         best_agent.solution,
     )
 
-    # 6. The result must be a valid solution.
     assert tracker.best_solution.shape == (dimension,)
     assert np.all(np.isfinite(tracker.best_solution))
 
@@ -466,10 +467,9 @@ def test_mealpy_de_integration():
     print("=============================================")
 
 
-
-from mha.core import TrialResult, ExperimentResult
-
-
+# ---------------------------------------------------------------------
+# Result models
+# ---------------------------------------------------------------------
 
 def test_trial_result_to_dict():
     result = TrialResult(
@@ -481,24 +481,12 @@ def test_trial_result_to_dict():
         configuration={
             "algorithm_name": "OriginalDE",
             "problem_name": "Sphere",
-            "algorithm_params": {
-                "epoch": 20,
-                "pop_size": 10,
-            },
-            "problem_config": {
-                "dimension": 2,
-                "minmax": "min",
-                "bounds": {
-                    "lower": -10.0,
-                    "upper": 10.0,
-                },
-            },
         },
         execution={
             "status": "success",
             "start_timestamp": "2026-12-03T10:00:00+00:00",
             "end_timestamp": "2026-12-03T10:00:01+00:00",
-            "runtime_seconds": 1.0,
+            "runtime": 1.0,
         },
         optimization={
             "best_fitness": 0.001,
@@ -514,9 +502,20 @@ def test_trial_result_to_dict():
             {"fe": 2, "best_fitness": 2.0},
         ],
         environment={
-            "python": {"version": "3.11.0"},
-            "packages": {"mealpy": "3.0.3"},
-            "system": {"platform": "Windows"},
+            "python": {
+                "version": "3.11.0",
+                "implementation": "CPython",
+            },
+            "packages": {
+                "mealpy": "3.0.3",
+                "numpy": "1.26.0",
+                "scipy": "1.16.3",
+            },
+            "system": {
+                "os": "Windows",
+                "platform": "Windows-10-10.0.19045-SP0",
+                "architecture": "AMD64",
+            },
         },
     )
 
@@ -524,11 +523,25 @@ def test_trial_result_to_dict():
 
     assert isinstance(data, dict)
     assert data["schema_version"] == "1.0"
-    assert data["identity"]["seed"] == 42
-    assert "algorithm" not in data["identity"]
-    assert data["configuration"]["algorithm_name"] == "OriginalDE"
+
+    assert data["identity"] == {
+        "experiment_id": "exp_001",
+        "trial_id": "trial_42",
+        "seed": 42,
+    }
+
+    assert data["configuration"] == {
+        "algorithm_name": "OriginalDE",
+        "problem_name": "Sphere",
+    }
+
+    assert data["execution"]["runtime"] == 1.0
+    assert "runtime_seconds" not in data["execution"]
+
     assert data["optimization"]["best_fitness"] == 0.001
+    assert data["budget"]["requested_fe"] == 100
     assert len(data["convergence"]) == 2
+
     assert data["error"] is None
     assert data["diagnostics"] == {}
 
@@ -559,12 +572,9 @@ def test_trial_result_default_fields_are_independent():
     assert second.diagnostics == {}
 
 
-
 def test_experiment_result_to_dict():
     result = ExperimentResult(
-        identity={
-            "experiment_id": "exp_001",
-        },
+        experiment_id="exp_001",
         status="completed",
         execution_summary={
             "total_trials": 10,
@@ -577,7 +587,7 @@ def test_experiment_result_to_dict():
         timing={
             "start_timestamp": "2026-12-03T10:00:00+00:00",
             "end_timestamp": "2026-12-03T10:02:00+00:00",
-            "runtime_seconds": 120.0,
+            "runtime": 120.0,
         },
         trial_results=[
             {
@@ -594,7 +604,7 @@ def test_experiment_result_to_dict():
             },
         ],
         artifacts={
-            "trial_directory": "trials/"
+            "trial_directory": "trials",
         },
     )
 
@@ -602,9 +612,48 @@ def test_experiment_result_to_dict():
 
     assert isinstance(data, dict)
     assert data["schema_version"] == "1.0"
+    assert data["experiment_id"] == "exp_001"
+    assert "identity" not in data
+
     assert data["status"] == "completed"
-    assert data["identity"]["experiment_id"] == "exp_001"
+
+    assert data["execution_summary"]["total_trials"] == 10
     assert data["execution_summary"]["successful_trials"] == 9
     assert data["execution_summary"]["failed_trials"] == 1
+
+    assert data["timing"]["runtime"] == 120.0
+    assert "runtime_seconds" not in data["timing"]
+
     assert len(data["trial_results"]) == 2
-    assert data["artifacts"]["trial_directory"] == "trials/"
+    assert data["trial_results"][0]["seed"] == 42
+
+    assert data["artifacts"]["trial_directory"] == "trials"
+
+
+def test_experiment_result_default_fields():
+    result = ExperimentResult(
+        experiment_id="exp_002",
+        status="created",
+        execution_summary={
+            "total_trials": 0,
+            "finished_trials": 0,
+            "successful_trials": 0,
+            "failed_trials": 0,
+            "cancelled_trials": 0,
+            "interrupted_trials": 0,
+        },
+        timing={
+            "start_timestamp": "2026-12-03T10:00:00+00:00",
+            "end_timestamp": None,
+            "runtime": 0.0,
+        },
+        trial_results=[],
+    )
+
+    data = result.to_dict()
+
+    assert data["schema_version"] == "1.0"
+    assert data["experiment_id"] == "exp_002"
+    assert data["status"] == "created"
+    assert data["trial_results"] == []
+    assert data["artifacts"] == {}
