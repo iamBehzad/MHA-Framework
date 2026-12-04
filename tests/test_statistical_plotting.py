@@ -476,7 +476,7 @@ def test_pairwise_plot_rejects_inconsistent_descriptive_counts(tmp_path):
         "algo_a__vs__algo_b"
     ]["algorithm_a_wins"] = 99
 
-    with pytest.raises(ValueError, match="Invalid win/tie/loss counts"):
+    with pytest.raises(ValueError, match="Win/tie/loss counts do not match complete problems"):
         PairwiseStatisticalComparisonPlotter.plot(
             make_prepared(), analysis, tmp_path, formats=("svg",)
         )
