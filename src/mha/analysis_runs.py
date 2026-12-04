@@ -23,6 +23,7 @@ from mha.statistical_plotting import (
     RankComparisonPlotter,
     BoxPlotter,
     ViolinPlotter,
+    PairwiseStatisticalComparisonPlotter,
 )
 
 
@@ -143,7 +144,7 @@ class AnalysisRunRunner:
             "status": "running",
             "configuration": {
                 "analyses": (
-                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot"]
+                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison"]
                     if include_average_rank else ["convergence"]
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
@@ -436,6 +437,53 @@ class AnalysisRunRunner:
                     manifest["artifacts"]["statistical_analysis_data"] = (
                         self._relative(statistical_path, run_dir)
                     )
+                    wilcoxon = statistical_analysis.get("wilcoxon")
+                    pairwise_wtl = statistical_analysis.get("pairwise_win_tie_loss")
+                    if (
+                        isinstance(wilcoxon, dict)
+                        and wilcoxon.get("status") == "available"
+                        and isinstance(pairwise_wtl, dict)
+                        and pairwise_wtl.get("status") == "available"
+                    ):
+                        pairwise_plot = PairwiseStatisticalComparisonPlotter.plot(
+                            prepared,
+                            statistical_analysis,
+                            run_dir / "plots" / "pairwise_statistical_comparison" / "overview",
+                            formats=output_formats,
+                            dpi=dpi,
+                        )
+                        pairwise_path = run_dir / "pairwise_statistical_comparison.json"
+                        self._write_json(pairwise_path, pairwise_plot)
+                        manifest["artifacts"].update({
+                            "pairwise_statistical_comparison_data": self._relative(
+                                pairwise_path, run_dir
+                            ),
+                            "pairwise_statistical_comparison_plots": [
+                                {
+                                    **item,
+                                    "path": self._relative(item["path"], run_dir),
+                                }
+                                for item in pairwise_plot["files"]
+                            ],
+                        })
+                        manifest["summary"]["pairwise_statistical_comparison"] = (
+                            pairwise_plot["summary"]
+                        )
+                    else:
+                        reason = (
+                            wilcoxon.get("reason", "Paired Wilcoxon results are unavailable.")
+                            if isinstance(wilcoxon, dict)
+                            else "Paired Wilcoxon results are missing."
+                        )
+                        manifest["summary"]["pairwise_statistical_comparison"] = {
+                            "status": "not_available",
+                            "reason": reason,
+                        }
+                        manifest["warnings"].append({
+                            "type": "pairwise_statistical_comparison_not_available",
+                            "message": reason,
+                        })
+
                     friedman = statistical_analysis["friedman"]
                     nemenyi = statistical_analysis["nemenyi"]
                     cd_data = statistical_analysis["critical_difference_diagram"]
