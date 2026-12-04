@@ -1,0 +1,208 @@
+"""Persistent, read-only Analysis Run orchestration."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from mha.analysis import AnalysisEngine
+from mha.plotting import ConvergencePlotter
+from mha.reporting import ConvergenceAnalyzer
+
+
+class AnalysisRunRunner:
+    """Run campaign analysis and persist outputs separately from raw data."""
+
+    RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\\Z")
+
+    def __init__(
+        self,
+        root_dir: str | Path = "results",
+        *,
+        analysis_root_dir: str | Path | None = None,
+        engine: AnalysisEngine | None = None,
+    ) -> None:
+        self.root_dir = Path(root_dir)
+        self.engine = engine or AnalysisEngine(root_dir=self.root_dir)
+        self.analysis_root_dir = Path(
+            analysis_root_dir
+            if analysis_root_dir is not None
+            else self.root_dir / "analysis_runs"
+        )
+
+    @classmethod
+    def _validate_run_id(cls, run_id: Any) -> str:
+        if not isinstance(run_id, str) or not cls.RUN_ID_PATTERN.fullmatch(run_id):
+            raise ValueError(
+                "run_id must contain only letters, numbers, underscores, "
+                "hyphens, and dots, and must start with a letter or number."
+            )
+        if run_id.split(".")[0].upper() in {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{i}" for i in range(1, 10)),
+            *(f"LPT{i}" for i in range(1, 10)),
+        }:
+            raise ValueError("run_id is a reserved filesystem name.")
+        return run_id
+
+    @staticmethod
+    def _write_json(path: Path, payload: dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="\\n",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temporary_path = Path(stream.name)
+                json.dump(
+                    payload,
+                    stream,
+                    ensure_ascii=False,
+                    indent=2,
+                    allow_nan=False,
+                )
+                stream.write("\\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, path)
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+
+    @staticmethod
+    def _relative(path: str | Path, root: Path) -> str:
+        return Path(path).resolve().relative_to(root.resolve()).as_posix()
+
+    def run_campaign(
+        self,
+        campaign_id: str,
+        *,
+        run_id: str | None = None,
+        formats: Iterable[str] = ("svg", "png"),
+        show_std: bool = True,
+        dpi: int = 300,
+    ) -> dict[str, Any]:
+        """Analyze a Campaign, render convergence charts, and persist a manifest."""
+        if not isinstance(campaign_id, str) or not campaign_id.strip():
+            raise ValueError("campaign_id must be a non-empty string.")
+        if isinstance(formats, str):
+            raise TypeError("formats must be an iterable of format names.")
+        try:
+            output_formats = tuple(formats)
+        except TypeError as exc:
+            raise TypeError("formats must be an iterable of format names.") from exc
+
+        if run_id is None:
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+            run_id = f"analysis_{timestamp}_{uuid.uuid4().hex[:8]}"
+        run_id = self._validate_run_id(run_id)
+
+        self.analysis_root_dir.mkdir(parents=True, exist_ok=True)
+        if self.analysis_root_dir.is_symlink():
+            raise ValueError("analysis_root_dir must not be a symbolic link.")
+
+        run_dir = self.analysis_root_dir / run_id
+        run_dir.mkdir(parents=False, exist_ok=False)
+
+        created_at = datetime.now(timezone.utc).isoformat()
+        manifest: dict[str, Any] = {
+            "schema_version": "1.0",
+            "run_id": run_id,
+            "campaign_id": campaign_id,
+            "created_at": created_at,
+            "completed_at": None,
+            "status": "running",
+            "configuration": {
+                "analyses": ["convergence"],
+                "plot_formats": list(output_formats),
+                "show_standard_deviation": show_std,
+                "plot_dpi": dpi,
+            },
+            "artifacts": {},
+            "summary": {},
+            "warnings": [],
+            "errors": [],
+        }
+        manifest_path = run_dir / "manifest.json"
+        self._write_json(manifest_path, manifest)
+
+        try:
+            campaign = self.engine.load_campaign(campaign_id)
+            convergence = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+            convergence_path = run_dir / "convergence.json"
+            self._write_json(convergence_path, convergence)
+
+            plotting = ConvergencePlotter.plot_campaign(
+                convergence,
+                run_dir / "plots",
+                formats=output_formats,
+                show_std=show_std,
+                dpi=dpi,
+            )
+
+            manifest["artifacts"] = {
+                "convergence_data": self._relative(convergence_path, run_dir),
+                "convergence_plots": [
+                    {
+                        **item,
+                        "path": self._relative(item["path"], run_dir),
+                    }
+                    for item in plotting["files"]
+                ],
+            }
+            manifest["summary"] = {
+                "campaign": campaign.get("summary", {}),
+                "convergence": convergence.get("summary", {}),
+                "plotting": plotting.get("summary", {}),
+            }
+
+            if convergence.get("exclusions"):
+                manifest["warnings"].append({
+                    "type": "convergence_exclusions",
+                    "count": len(convergence["exclusions"]),
+                    "message": "Some Trial records were excluded from convergence analysis.",
+                })
+            if plotting.get("skipped_groups"):
+                manifest["warnings"].append({
+                    "type": "plot_groups_skipped",
+                    "count": len(plotting["skipped_groups"]),
+                    "message": "Some problem/protocol groups were not eligible for comparative plots.",
+                })
+
+            manifest["status"] = (
+                "completed_with_warnings"
+                if manifest["warnings"]
+                else "completed"
+            )
+            manifest["completed_at"] = datetime.now(timezone.utc).isoformat()
+            self._write_json(manifest_path, manifest)
+
+            return {
+                "run_id": run_id,
+                "run_dir": str(run_dir),
+                "manifest_path": str(manifest_path),
+                "manifest": manifest,
+            }
+
+        except Exception as exc:
+            manifest["status"] = "failed"
+            manifest["completed_at"] = datetime.now(timezone.utc).isoformat()
+            manifest["errors"].append({
+                "type": type(exc).__name__,
+                "message": str(exc),
+            })
+            self._write_json(manifest_path, manifest)
+            raise
