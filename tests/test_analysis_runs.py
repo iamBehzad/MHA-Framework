@@ -238,3 +238,166 @@ def test_analysis_run_rejects_unsafe_run_ids(tmp_path, run_id):
 
     with pytest.raises(ValueError):
         runner.run_campaign("campaign_test", run_id=run_id)
+
+
+
+def test_analysis_run_persists_average_rank_artifacts(
+    tmp_path,
+    monkeypatch,
+):
+    prepared = {
+        "campaign_id": "campaign_test",
+        "statistic": "mean_fitness",
+        "algorithm_ids": ["a", "b"],
+        "problem_ids": ["p1", "p2"],
+        "algorithms": {
+            "a": {"name": "Algorithm A"},
+            "b": {"name": "Algorithm B"},
+        },
+        "rank_matrix": [[1.0, 2.0], [2.0, 1.0]],
+    }
+    comparison = {
+        "summary": {
+            "algorithm_count": 2,
+            "complete_problem_count": 2,
+        }
+    }
+    average_rank_result = {
+        "campaign_id": "campaign_test",
+        "statistic": "mean_fitness",
+        "average_ranks": [
+            {
+                "algorithm_id": "a",
+                "algorithm_name": "Algorithm A",
+                "average_rank": 1.5,
+            },
+            {
+                "algorithm_id": "b",
+                "algorithm_name": "Algorithm B",
+                "average_rank": 1.5,
+            },
+        ],
+        "problem_ids": ["p1", "p2"],
+        "files": [],
+        "summary": {
+            "algorithm_count": 2,
+            "complete_problem_count": 2,
+            "file_count": 0,
+        },
+        "interpretation": "Descriptive ranking only.",
+    }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergenceAnalyzer.analyze_campaign",
+        lambda campaign: CONVERGENCE,
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergencePlotter.plot_campaign",
+        lambda *args, **kwargs: {
+            "files": [],
+            "skipped_groups": [],
+            "warnings": [],
+            "summary": {"plot_group_count": 0, "file_count": 0},
+        },
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.ResultAggregator.aggregate_campaign",
+        lambda campaign: {"campaign_id": "campaign_test"},
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.ComparisonBuilder.build",
+        lambda aggregation, statistic: comparison,
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.StatisticalAnalyzer.prepare",
+        lambda value: prepared,
+    )
+
+    def fake_average_rank_plot(value, output_dir, *, formats, dpi):
+        assert value == prepared
+        assert formats == ("svg", "png")
+        assert dpi == 300
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        svg_path = output / "average_rank.svg"
+        svg_path.write_text("<svg/>", encoding="utf-8")
+        return {
+            **average_rank_result,
+            "files": [{"path": str(svg_path), "format": "svg"}],
+        }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.AverageRankPlotter.plot",
+        fake_average_rank_plot,
+    )
+
+    result = AnalysisRunRunner(
+        analysis_root_dir=tmp_path / "analysis_runs",
+        engine=FakeEngine(),
+    ).run_campaign("campaign_test", run_id="run_average_rank")
+
+    manifest = result["manifest"]
+    assert manifest["configuration"]["analyses"] == [
+        "convergence", "average_rank"
+    ]
+    assert manifest["configuration"]["comparison_statistic"] == "mean_fitness"
+    assert manifest["summary"]["average_rank"]["status"] == "available"
+    assert manifest["artifacts"]["comparison_data"] == "comparison.json"
+    assert manifest["artifacts"]["statistical_prepared_data"] == (
+        "statistical_prepared.json"
+    )
+    assert manifest["artifacts"]["average_rank_data"] == "average_rank.json"
+    assert manifest["artifacts"]["average_rank_plots"][0]["path"] == (
+        "plots/average_rank.svg"
+    )
+
+    run_dir = Path(result["run_dir"])
+    assert (run_dir / "comparison.json").is_file()
+    assert (run_dir / "statistical_prepared.json").is_file()
+    assert (run_dir / "average_rank.json").is_file()
+
+
+def test_analysis_run_warns_when_average_rank_is_not_available(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergenceAnalyzer.analyze_campaign",
+        lambda campaign: CONVERGENCE,
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergencePlotter.plot_campaign",
+        lambda *args, **kwargs: {
+            "files": [],
+            "skipped_groups": [],
+            "warnings": [],
+            "summary": {"plot_group_count": 0, "file_count": 0},
+        },
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.ResultAggregator.aggregate_campaign",
+        lambda campaign: {"campaign_id": "campaign_test"},
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.ComparisonBuilder.build",
+        lambda aggregation, statistic: {
+            "summary": {
+                "algorithm_count": 1,
+                "complete_problem_count": 0,
+            }
+        },
+    )
+
+    result = AnalysisRunRunner(
+        analysis_root_dir=tmp_path / "analysis_runs",
+        engine=FakeEngine(),
+    ).run_campaign("campaign_test", run_id="run_no_average_rank")
+
+    assert result["manifest"]["summary"]["average_rank"]["status"] == (
+        "not_available"
+    )
+    assert any(
+        item["type"] == "average_rank_not_available"
+        for item in result["manifest"]["warnings"]
+    )
+    assert result["manifest"]["status"] == "completed_with_warnings"
