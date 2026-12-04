@@ -798,6 +798,40 @@ def test_wilcoxon_rejects_non_boolean_correction():
         )
 
 
+def test_rank_matrix_rejects_invalid_tie_ranks():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[
+            [1.2, 2.4, 2.4],
+            [1.0, 2.0, 3.0],
+            [3.0, 2.0, 1.0],
+        ]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="valid average ranks",
+    ):
+        StatisticalAnalyzer._validate_prepared(prepared)
+
+
+def test_rank_matrix_accepts_valid_average_tie_ranks():
+    prepared = make_prepared_for_friedman(
+        rank_matrix=[
+            [1.5, 1.5, 3.0],
+            [1.0, 2.0, 3.0],
+            [3.0, 2.0, 1.0],
+        ]
+    )
+
+    algorithm_ids, problem_ids, ranks = (
+        StatisticalAnalyzer._validate_prepared(prepared)
+    )
+
+    assert len(algorithm_ids) == 3
+    assert len(problem_ids) == 3
+
+    assert ranks[0].tolist() == [1.5, 1.5, 3.0]
+
 # ======================================================================
 # 6. Nemenyi post-hoc test
 # ======================================================================

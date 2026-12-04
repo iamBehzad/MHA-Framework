@@ -193,7 +193,25 @@ class StatisticalAnalyzer:
             raise ValueError(
                 "Each rank_matrix row must preserve the expected rank sum."
             )
+        # Validate that each row is a legitimate average-rank vector.
+        # This rejects invalid tie representations such as [1, 1, 3]
+        # while accepting valid average ranks such as [1.5, 1.5, 3].
+        if problem_count:
+            expected_rows = np.vstack([
+                rankdata(row, method="average")
+                for row in ranks
+            ])
 
+            if not np.allclose(
+                ranks,
+                expected_rows,
+                rtol=0.0,
+                atol=1e-12,
+            ):
+                raise ValueError(
+                    "Each rank_matrix row must contain valid "
+                    "average ranks with consistent tie handling."
+                )
         return algorithm_ids, problem_ids, ranks
 
     # ------------------------------------------------------------------
