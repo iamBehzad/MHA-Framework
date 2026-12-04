@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from openpyxl import load_workbook
 import pytest
 
@@ -63,33 +61,55 @@ def make_inputs():
     aggregation = {
         "campaign_id": "campaign_test",
         "summary": {
-            "group_count": 1,
-            "expected_trials": 2,
-            "loaded_trials": 2,
-            "successful_trials": 2,
+            "group_count": 2,
+            "expected_trials": 4,
+            "loaded_trials": 4,
+            "successful_trials": 4,
             "rejected_experiments": 0,
         },
         "aggregation_errors": [],
-        "records": [{
-            "algorithm": {"name": "A"},
-            "problem": {"name": "Sphere", "objective": "sphere", "minmax": "min", "dimension": 2},
-            "expected_trial_count": 2,
-            "loaded_trial_count": 2,
-            "successful_trial_count": 2,
-            "trial_counts": {"success": 2, "failed": 0, "cancelled": 0, "interrupted": 0},
-            "mean_fitness": 0.15,
-            "standard_deviation_fitness": 0.07,
-            "median_fitness": 0.15,
-            "minimum_fitness": 0.1,
-            "maximum_fitness": 0.2,
-            "iqr_fitness": 0.05,
-            "best_fitness": 0.1,
-            "worst_fitness": 0.2,
-            "seeds": [11, 22],
-            "complete_experiment_count": 1,
-            "incomplete_experiment_count": 0,
-            "unknown_audit_experiment_count": 0,
-        }],
+        "records": [
+            {
+                "algorithm": {"name": "A"},
+                "problem": {"name": "Sphere", "objective": "sphere", "minmax": "min", "dimension": 2},
+                "expected_trial_count": 2,
+                "loaded_trial_count": 2,
+                "successful_trial_count": 2,
+                "trial_counts": {"success": 2, "failed": 0, "cancelled": 0, "interrupted": 0},
+                "mean_fitness": 0.15,
+                "standard_deviation_fitness": 0.07,
+                "median_fitness": 0.15,
+                "minimum_fitness": 0.1,
+                "maximum_fitness": 0.2,
+                "iqr_fitness": 0.05,
+                "best_fitness": 0.1,
+                "worst_fitness": 0.2,
+                "seeds": [11, 22],
+                "complete_experiment_count": 1,
+                "incomplete_experiment_count": 0,
+                "unknown_audit_experiment_count": 0,
+            },
+            {
+                "algorithm": {"name": "B"},
+                "problem": {"name": "Sphere", "objective": "sphere", "minmax": "min", "dimension": 2},
+                "expected_trial_count": 2,
+                "loaded_trial_count": 2,
+                "successful_trial_count": 2,
+                "trial_counts": {"success": 2, "failed": 0, "cancelled": 0, "interrupted": 0},
+                "mean_fitness": 0.25,
+                "standard_deviation_fitness": 0.09,
+                "median_fitness": 0.25,
+                "minimum_fitness": 0.2,
+                "maximum_fitness": 0.3,
+                "iqr_fitness": 0.05,
+                "best_fitness": 0.2,
+                "worst_fitness": 0.3,
+                "seeds": [11, 22],
+                "complete_experiment_count": 1,
+                "incomplete_experiment_count": 0,
+                "unknown_audit_experiment_count": 0,
+            },
+        ],
     }
 
     comparison = {
@@ -176,7 +196,7 @@ def make_inputs():
     return campaign, aggregation, comparison, statistics, convergence
 
 
-def test_export_writes_expected_sheets_and_values(tmp_path):
+def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
     campaign, aggregation, comparison, statistics, convergence = make_inputs()
     output = ExcelExporter.export(
         tmp_path / "report.xlsx",
@@ -207,15 +227,30 @@ def test_export_writes_expected_sheets_and_values(tmp_path):
     }
     assert expected.issubset(set(workbook.sheetnames))
 
-    assert workbook["Trial Results"].max_row == 2
-    assert workbook["Trial Results"]["I2"].value == 0.1
-    assert workbook["Descriptive Stats"]["L2"].value == 0.15
-    assert workbook["Mean Comparison"]["D2"].value == 0.1
+    assert workbook["Trial Results"].max_column == 8
+    assert workbook["Trial Results"]["G2"].value == 0.1
+    assert workbook["Experiment Metadata"].max_column == 11
+    assert workbook["Descriptive Stats"].max_column == 9
+    assert workbook["Descriptive Stats"]["D2"].value == 0.15
+    assert workbook["Mean Comparison"].max_column == 4
+    assert workbook["Mean Comparison"]["C2"].value == 0.1
+    assert workbook["Mean Friedman"].max_column == 7
     assert workbook["Mean Friedman"]["F2"].value == 0.04
-    assert workbook["Mean Nemenyi"]["D2"].value == 1.0
+    assert workbook["Mean Wilcoxon Holm"].max_column == 5
+    assert workbook["Mean Wilcoxon Holm"]["A2"].value == "A vs B"
+    assert workbook["Mean Nemenyi"].max_column == 5
+    assert workbook["Mean Nemenyi"]["A2"].value == "A vs B"
+    assert workbook["Mean CD Summary"]["A4"].value == "Average Rank: A"
     assert workbook["Mean CD Summary"]["B3"].value == 1.2
-    assert workbook["Mean Win Tie Loss"]["C2"].value == 2
-    assert workbook["Convergence Trials"]["F2"].value == 1.0
+    assert workbook["Mean Win Tie Loss"].max_column == 5
+    assert workbook["Mean Win Tie Loss"]["A2"].value == "A vs B"
+    assert workbook["Convergence Summary"].max_column == 8
+    assert workbook["Convergence Trials"].max_column == 5
+
+    styled = load_workbook(output, data_only=False)
+    assert styled["Mean Comparison"]["C2"].font.bold is True
+    assert styled["Descriptive Stats"]["D2"].font.bold is True
+    assert styled["Descriptive Stats"]["F2"].font.bold is True
 
 
 def test_export_supports_missing_optional_analysis_outputs(tmp_path):
