@@ -102,6 +102,7 @@ def test_analysis_run_persists_manifest_and_convergence_json(
     assert result["manifest"]["status"] == "completed"
     assert result["manifest"]["warnings"] == []
     assert result["manifest"]["configuration"]["y_scale"] == "linear"
+    assert result["manifest"]["configuration"]["show_standard_deviation"] is True
     assert result["manifest"]["artifacts"]["convergence_data"] == "convergence.json"
     assert [
         item["path"]
@@ -127,6 +128,7 @@ def test_analysis_run_passes_log_scale_to_plotter_and_manifest(tmp_path, monkeyp
 
     def fake_plot_campaign(convergence, output_dir, *, formats, show_std, dpi, y_scale):
         captured["y_scale"] = y_scale
+        captured["show_std"] = show_std
         return {
             "files": [],
             "skipped_groups": [],
@@ -142,10 +144,17 @@ def test_analysis_run_passes_log_scale_to_plotter_and_manifest(tmp_path, monkeyp
     result = AnalysisRunRunner(
         analysis_root_dir=tmp_path / "analysis_runs",
         engine=FakeEngine(),
-    ).run_campaign("campaign_test", run_id="run_log", y_scale="log")
+    ).run_campaign(
+        "campaign_test",
+        run_id="run_log",
+        y_scale="log",
+        show_std=False,
+    )
 
     assert captured["y_scale"] == "log"
+    assert captured["show_std"] is False
     assert result["manifest"]["configuration"]["y_scale"] == "log"
+    assert result["manifest"]["configuration"]["show_standard_deviation"] is False
 
 
 def test_analysis_run_records_warning_for_excluded_trials(
