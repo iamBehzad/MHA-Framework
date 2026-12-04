@@ -298,3 +298,95 @@ def test_rejects_protocol_mismatch_within_algorithm_problem_group():
 def test_validates_campaign_input(campaign):
     with pytest.raises((TypeError, ValueError)):
         ConvergenceAnalyzer.analyze_campaign(campaign)
+
+
+
+def make_fitness_trial(seed, fitness, *, status="success", algorithm_name="AlgorithmA"):
+    return {
+        "identity": {
+            "experiment_id": f"exp_{algorithm_name}",
+            "trial_id": f"trial_{seed}",
+            "seed": seed,
+        },
+        "execution": {"status": status},
+        "optimization": {"best_fitness": fitness} if status == "success" else None,
+    }
+
+
+def test_extracts_raw_successful_trial_fitness_values():
+    from mha.reporting import TrialFitnessAnalyzer
+
+    campaign = make_campaign([
+        make_experiment(
+            "algorithm_a",
+            [
+                make_fitness_trial(1, 1.0),
+                make_fitness_trial(2, 2.0),
+                make_fitness_trial(3, None, status="failed"),
+            ],
+        ),
+        make_experiment(
+            "algorithm_b",
+            [
+                make_fitness_trial(4, 3.0, algorithm_name="AlgorithmB"),
+                make_fitness_trial(5, 5.0, algorithm_name="AlgorithmB"),
+            ],
+            algorithm_name="AlgorithmB",
+            audit_complete=False,
+            load_errors=["An unrelated expected Trial could not be loaded."],
+        ),
+    ])
+
+    result = TrialFitnessAnalyzer.analyze_campaign(campaign)
+
+    assert result["summary"]["algorithm_count"] == 2
+    assert result["summary"]["problem_count"] == 1
+    assert result["summary"]["included_trial_count"] == 4
+    assert result["summary"]["excluded_record_count"] == 1
+
+    by_name = {
+        record["algorithm"]["name"]: record
+        for record in result["records"]
+    }
+    assert by_name["AlgorithmA"]["values"] == [1.0, 2.0]
+    assert by_name["AlgorithmB"]["values"] == [3.0, 5.0]
+    assert by_name["AlgorithmB"]["trial_count"] == 2
+
+
+def test_excludes_protocol_mismatch_from_trial_fitness_groups():
+    from mha.reporting import TrialFitnessAnalyzer
+
+    first = make_experiment(
+        "protocol_a",
+        [make_fitness_trial(1, 5.0)],
+    )
+    second = make_experiment(
+        "protocol_b",
+        [make_fitness_trial(2, 6.0)],
+    )
+    first["metadata"]["budget"] = {
+        "type": "function_evaluations",
+        "max_fe": 100,
+        "termination_policy": "mealpy_native",
+    }
+    second["metadata"]["budget"] = {
+        "type": "function_evaluations",
+        "max_fe": 200,
+        "termination_policy": "mealpy_native",
+    }
+
+    result = TrialFitnessAnalyzer.analyze_campaign(
+        make_campaign([first, second])
+    )
+
+    assert result["summary"]["included_trial_count"] == 1
+    assert result["summary"]["excluded_record_count"] == 1
+    assert "protocol mismatch" in result["exclusions"][0]["reason"]
+
+
+@pytest.mark.parametrize("campaign", [None, [], {}])
+def test_trial_fitness_analyzer_validates_campaign(campaign):
+    from mha.reporting import TrialFitnessAnalyzer
+
+    with pytest.raises((TypeError, ValueError)):
+        TrialFitnessAnalyzer.analyze_campaign(campaign)
