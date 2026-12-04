@@ -74,7 +74,7 @@ def test_analysis_run_persists_manifest_and_convergence_json(
                 {"path": str(png_path), "format": "png"},
             ],
             "skipped_groups": [],
-            "summary": {"rendered_group_count": 1, "file_count": 2},
+            "summary": {"plot_group_count": 1, "file_count": 2},
         }
 
     monkeypatch.setattr(
@@ -98,6 +98,7 @@ def test_analysis_run_persists_manifest_and_convergence_json(
 
     assert engine.calls == ["campaign_test"]
     assert result["manifest"]["status"] == "completed"
+    assert result["manifest"]["warnings"] == []
     assert result["manifest"]["artifacts"]["convergence_data"] == "convergence.json"
     assert [
         item["path"]
@@ -131,7 +132,7 @@ def test_analysis_run_records_warning_for_excluded_trials(
         lambda *args, **kwargs: {
             "files": [],
             "skipped_groups": [],
-            "summary": {"rendered_group_count": 0, "file_count": 0},
+            "summary": {"plot_group_count": 0, "file_count": 0},
         },
     )
 
@@ -141,7 +142,9 @@ def test_analysis_run_records_warning_for_excluded_trials(
     ).run_campaign("campaign_test", run_id="run_warning")
 
     assert result["manifest"]["status"] == "completed_with_warnings"
-    assert result["manifest"]["warnings"][0]["type"] == "convergence_exclusions"
+    warning_types = [item["type"] for item in result["manifest"]["warnings"]]
+    assert "convergence_exclusions" in warning_types
+    assert "convergence_plot_not_available" in warning_types
 
 
 def test_analysis_run_persists_failure_manifest_and_reraises(tmp_path):
