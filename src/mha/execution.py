@@ -24,6 +24,7 @@ import numpy as np
 from mealpy import Optimizer
 
 from mha.algorithms import AlgorithmRegistry
+from mha.diagnostics import DiagnosticConfig, DiagnosticRecorder
 from mha.core import (
     EvaluationTracker,
     ExperimentResult,
@@ -226,6 +227,7 @@ class TrialRunner:
             OptimizationProblem,
         ],
         validator: ResultValidator | None = None,
+        diagnostic_config: DiagnosticConfig | None = None,
     ) -> None:
 
         if not isinstance(algorithm_registry, AlgorithmRegistry):
@@ -243,9 +245,17 @@ class TrialRunner:
                 "validator must be a ResultValidator instance."
             )
 
+        if diagnostic_config is not None and not isinstance(
+            diagnostic_config, DiagnosticConfig
+        ):
+            raise TypeError(
+                "diagnostic_config must be a DiagnosticConfig or None."
+            )
+
         self.algorithm_registry = algorithm_registry
         self.problem_factory = problem_factory
         self.validator = validator or ResultValidator()
+        self.diagnostic_config = diagnostic_config
 
     @staticmethod
     def _validate_problem_contract(
@@ -515,6 +525,13 @@ class TrialRunner:
             "mealpy_internal_fe_available": internal_fe_available,
         }
 
+        if tracker.diagnostic_recorder is not None:
+            diagnostics.update(tracker.diagnostic_recorder.to_dict())
+            if tracker.diagnostics_error is not None:
+                diagnostics["optimization_diagnostics"]["metadata"][
+                    "recording_error"
+                ] = tracker.diagnostics_error
+
         if extra_diagnostics:
             diagnostics.update(extra_diagnostics)
 
@@ -603,9 +620,21 @@ class TrialRunner:
         seed = int(identity["seed"])
         minmax = configuration["minmax"]
 
+        diagnostic_recorder = (
+            DiagnosticRecorder(
+                self.diagnostic_config,
+                dimension=int(configuration["dimension"]),
+                minmax=minmax,
+            )
+            if self.diagnostic_config is not None
+            and self.diagnostic_config.search_history
+            else None
+        )
+
         tracker = EvaluationTracker(
             objective_function=context["objective_function"],
             minmax=minmax,
+            diagnostic_recorder=diagnostic_recorder,
         )
 
         optimizer: Optimizer | None = None
