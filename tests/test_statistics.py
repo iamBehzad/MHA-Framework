@@ -1190,3 +1190,18 @@ def test_statistical_results_are_json_serializable():
     )
 
     assert isinstance(json.dumps(result), str)
+def test_analyze_requires_at_least_two_algorithms():
+    prepared = make_prepared_for_pairwise_tests(
+        algorithm_ids=["algorithm_A"],
+        rank_matrix=[
+            [1.0],
+            [1.0],
+            [1.0],
+        ],
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="At least two algorithms are required",
+    ):
+        StatisticalAnalyzer.analyze(prepared)

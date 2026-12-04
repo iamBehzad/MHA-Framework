@@ -1241,7 +1241,7 @@ class StatisticalAnalyzer:
         # Validate once up front, including empty-problem shape handling.
         cls._validate_prepared(
             prepared,
-            require_two_algorithms=False,
+            require_two_algorithms=True,
         )
 
         friedman_result = cls.friedman(
