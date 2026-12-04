@@ -1586,7 +1586,7 @@ class PairwiseStatisticalComparisonPlotter:
             spine.set_visible(False)
 
         from matplotlib import colormaps
-        from matplotlib.patches import Rectangle
+        from matplotlib.patches import Patch, Rectangle
 
         cmap = colormaps["RdYlGn"]
         index_by_id = {algorithm_id: algorithm_ids.index(algorithm_id)
@@ -1671,17 +1671,25 @@ class PairwiseStatisticalComparisonPlotter:
             "Descriptive Pairwise Algorithm Comparison",
             fontsize=14, fontweight="semibold", pad=28,
         )
-        figure.text(
-            0.5, 0.105,
-            f"Upper triangle: median rank difference (row − column)  ·  "
-            f"Lower triangle: row W–T–L against column  ·  "
-            f"{len(problem_ids)} complete benchmark problems",
-            ha="center", va="center", fontsize=9, color="#495057",
+        figure.legend(
+            handles=[
+                Patch(facecolor=cmap(0.12), label="Row loses more"),
+                Patch(facecolor=cmap(0.50), label="Balanced"),
+                Patch(facecolor=cmap(0.88), label="Row wins more"),
+            ],
+            loc="lower center", bbox_to_anchor=(0.5, 0.135),
+            ncol=3, frameon=False, fontsize=8.5,
         )
         figure.text(
-            0.5, 0.065,
-            "Green = row wins more often  ·  Red = row loses more often  ·  "
-            "Lower rank is better  ·  Descriptive only; no significance test",
+            0.5, 0.085,
+            f"Upper: median rank difference (row − column)  ·  "
+            f"Lower: row W–T–L against column  ·  "
+            f"{len(problem_ids)} complete problems",
+            ha="center", va="center", fontsize=8.8, color="#495057",
+        )
+        figure.text(
+            0.5, 0.045,
+            "Lower rank is better · Descriptive only; no significance test",
             ha="center", va="center", fontsize=8.5, color="#495057",
         )
 
@@ -2003,7 +2011,7 @@ class PairwiseStatisticalComparisonPlotter:
         axis.tick_params(axis="both", length=0)
 
         from matplotlib import colormaps
-        from matplotlib.patches import Rectangle
+        from matplotlib.patches import Patch, Rectangle
 
         effect_cmap = colormaps["RdYlGn"]
         for row_index, row in enumerate(matrix):
@@ -2043,6 +2051,15 @@ class PairwiseStatisticalComparisonPlotter:
             fontsize=14,
             fontweight="semibold",
             pad=28,
+        )
+        figure.legend(
+            handles=[
+                Patch(facecolor=effect_cmap(0.12), label="Column advantage"),
+                Patch(facecolor=effect_cmap(0.50), label="No directional effect"),
+                Patch(facecolor=effect_cmap(0.88), label="Row advantage"),
+            ],
+            loc="lower center", bbox_to_anchor=(0.5, 0.18),
+            ncol=3, frameon=False, fontsize=8.5,
         )
         figure.text(
             0.5, 0.135,
