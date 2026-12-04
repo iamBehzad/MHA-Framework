@@ -244,3 +244,113 @@ def test_output_is_detached_from_internal_recorder_state():
     assert fresh_payload["optimization_diagnostics"]["search_history"][0][
         "position"
     ] == [1.0, 2.0]
+
+
+
+class _FakeTarget:
+    def __init__(self, fitness):
+        self.fitness = fitness
+
+
+class _FakeAgent:
+    def __init__(self, fitness):
+        self.target = _FakeTarget(fitness)
+
+
+class _FakeMealpyOptimizer:
+    def __init__(self):
+        self.pop = [_FakeAgent(2.0), _FakeAgent(4.0)]
+        self.original_calls = []
+
+    def after_initialization(self):
+        self.original_calls.append("after_initialization")
+
+    def track_optimize_step(self, pop=None, epoch=None, runtime=None):
+        self.original_calls.append(("track", epoch))
+
+
+def test_population_fitness_accepts_initial_iteration_zero():
+    recorder = make_recorder()
+    recorder.record_population(
+        iteration=0,
+        agents=[{"fitness": 2.0}, {"fitness": 4.0}],
+    )
+    recorder.record_population(
+        iteration=1,
+        agents=[{"fitness": 1.0}, {"fitness": 3.0}],
+    )
+
+    records = recorder.to_dict()["optimization_diagnostics"]["population_fitness"]
+    assert [item["iteration"] for item in records] == [0, 1]
+    assert [item["mean"] for item in records] == [3.0, 2.0]
+
+
+def test_mealpy_adapter_records_initial_and_epoch_populations():
+    from mha.diagnostics import MealpyDiagnosticAdapter
+
+    recorder = make_recorder()
+    optimizer = _FakeMealpyOptimizer()
+    adapter = MealpyDiagnosticAdapter(recorder).attach(optimizer)
+
+    optimizer.after_initialization()
+    optimizer.pop = [_FakeAgent(1.0), _FakeAgent(3.0)]
+    optimizer.track_optimize_step(optimizer.pop, 1, 0.01)
+
+    records = recorder.to_dict()["optimization_diagnostics"]["population_fitness"]
+    assert [item["iteration"] for item in records] == [0, 1]
+    assert [item["mean"] for item in records] == [3.0, 2.0]
+    assert optimizer.original_calls == [
+        "after_initialization",
+        ("track", 1),
+    ]
+    assert adapter.recording_error is None
+
+
+def test_mealpy_adapter_does_not_invent_agent_trajectory_identity():
+    from mha.diagnostics import (
+        DiagnosticConfig,
+        DiagnosticRecorder,
+        MealpyDiagnosticAdapter,
+    )
+
+    recorder = DiagnosticRecorder(
+        DiagnosticConfig(
+            search_history=False,
+            population_fitness=True,
+            agent_trajectory=True,
+        ),
+        dimension=2,
+    )
+    optimizer = _FakeMealpyOptimizer()
+    adapter = MealpyDiagnosticAdapter(recorder).attach(optimizer)
+    optimizer.after_initialization()
+
+    payload = recorder.to_dict()["optimization_diagnostics"]
+    assert payload["available"]["population_fitness"] is True
+    assert payload["available"]["agent_trajectory"] is False
+    assert payload["population_fitness"][0]["mean"] == 3.0
+    assert payload["agent_trajectory"] == []
+    assert "stable IDs" in payload["metadata"]["unavailable_reasons"][
+        "agent_trajectory"
+    ]
+    assert adapter.recording_error is None
+
+
+def test_mealpy_adapter_recording_failure_does_not_break_optimizer():
+    from mha.diagnostics import MealpyDiagnosticAdapter
+
+    class BrokenRecorder:
+        def record_population(self, **kwargs):
+            raise RuntimeError("diagnostic failure")
+
+    adapter = MealpyDiagnosticAdapter.__new__(MealpyDiagnosticAdapter)
+    adapter.recorder = BrokenRecorder()
+    adapter.recording_error = None
+    adapter._attached = False
+
+    optimizer = _FakeMealpyOptimizer()
+    adapter.attach(optimizer)
+    optimizer.after_initialization()
+
+    assert optimizer.original_calls == ["after_initialization"]
+    assert adapter.recording_error == "RuntimeError: diagnostic failure"
