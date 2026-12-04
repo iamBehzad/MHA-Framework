@@ -9,6 +9,7 @@ import pytest
 from mealpy import DE
 
 from mha.algorithms import AlgorithmRegistry
+from mha.diagnostics import DiagnosticConfig
 from mha.core import EvaluationTracker, OptimizationProblem
 from mha.execution import ExperimentRunner, TrialRunner
 from mha.storage import ResultStore
@@ -1720,3 +1721,144 @@ def test_parallel_experiment_executes_custom_registered_optimizer(
         assert ResultValidator().validate_trial(trial)
         
         
+
+# ---------------------------------------------------------------------
+# Search-history diagnostics integration
+# ---------------------------------------------------------------------
+
+def test_search_history_is_recorded_for_every_objective_evaluation(registry):
+    runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+        diagnostic_config=DiagnosticConfig(
+            search_history=True,
+            population_fitness=False,
+            agent_trajectory=False,
+        ),
+    )
+
+    result = runner.run(make_context(max_fe=40))
+
+    payload = result.diagnostics["optimization_diagnostics"]
+
+    assert result.execution["status"] == "success"
+    assert payload["available"]["search_history"] is True
+    assert len(payload["search_history"]) == result.budget["actual_fe"]
+    assert [
+        item["fe"] for item in payload["search_history"]
+    ] == list(range(1, result.budget["actual_fe"] + 1))
+    assert all(
+        item["status"] == "success" and item["fitness"] is not None
+        for item in payload["search_history"]
+    )
+    assert payload["metadata"]["counts"]["evaluation_events_seen"] == (
+        result.budget["actual_fe"]
+    )
+    assert ResultValidator().validate_trial(result)
+
+
+def test_search_history_records_failed_objective_evaluation(registry):
+    runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+        diagnostic_config=DiagnosticConfig(
+            search_history=True,
+            population_fitness=False,
+            agent_trajectory=False,
+        ),
+    )
+
+    result = runner.run(
+        make_context(objective_function=failing_sphere_function)
+    )
+
+    payload = result.diagnostics["optimization_diagnostics"]
+
+    assert result.execution["status"] == "failed"
+    assert result.budget["actual_fe"] == 1
+    assert payload["search_history"] == [
+        {
+            "fe": 1,
+            "position": payload["search_history"][0]["position"],
+            "fitness": None,
+            "status": "failed",
+        }
+    ]
+    assert len(payload["search_history"][0]["position"]) == 10
+    assert ResultValidator().validate_trial(result)
+
+
+def test_enabling_search_history_does_not_change_optimization(registry):
+    baseline_runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+    )
+    diagnostic_runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+        diagnostic_config=DiagnosticConfig(
+            search_history=True,
+            population_fitness=False,
+            agent_trajectory=False,
+        ),
+    )
+
+    baseline = baseline_runner.run(make_context(seed=123))
+    observed = diagnostic_runner.run(make_context(seed=123))
+
+    assert baseline.execution["status"] == observed.execution["status"]
+    assert baseline.budget["actual_fe"] == observed.budget["actual_fe"]
+    assert baseline.optimization["best_fitness"] == (
+        observed.optimization["best_fitness"]
+    )
+    assert baseline.optimization["best_solution"] == (
+        observed.optimization["best_solution"]
+    )
+    assert baseline.convergence == observed.convergence
+
+
+def test_parallel_trials_keep_search_histories_independent(store):
+    runner = TrialRunner(
+        algorithm_registry=AlgorithmRegistry(),
+        problem_factory=make_problem,
+        diagnostic_config=DiagnosticConfig(
+            search_history=True,
+            population_fitness=False,
+            agent_trajectory=False,
+        ),
+    )
+    runner.algorithm_registry.register("DE", DE.OriginalDE)
+    experiment = ExperimentRunner(
+        trial_runner=runner,
+        result_store=store,
+    )
+
+    metadata = make_metadata(
+        seeds=(42, 43),
+        mode="parallel",
+        n_jobs=2,
+    )
+    result = experiment.run(metadata, sphere_function)
+
+    assert result.status == "completed"
+    trials = store.load_trials(
+        "sphere_campaign",
+        "sphere_de_experiment",
+    )
+    assert len(trials) == 2
+
+    histories = [
+        trial["diagnostics"]["optimization_diagnostics"]["search_history"]
+        for trial in trials
+    ]
+    assert all(history for history in histories)
+    assert all(
+        [event["fe"] for event in history]
+        == list(range(1, len(history) + 1))
+        for history in histories
+    )
+    assert histories[0] is not histories[1]
+    assert all(
+        len(history) == trial["budget"]["actual_fe"]
+        for history, trial in zip(histories, trials)
+    )
