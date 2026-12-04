@@ -17,7 +17,7 @@ from mha.comparison import ComparisonBuilder
 from mha.plotting import ConvergencePlotter
 from mha.reporting import ConvergenceAnalyzer
 from mha.statistics import StatisticalAnalyzer
-from mha.statistical_plotting import AverageRankPlotter
+from mha.statistical_plotting import AverageRankPlotter, CriticalDifferencePlotter
 
 
 class AnalysisRunRunner:
@@ -270,6 +270,69 @@ class AnalysisRunRunner:
                         "statistic": statistic,
                         "status": "available",
                     }
+
+                    statistical_analysis = StatisticalAnalyzer.analyze(prepared)
+                    statistical_path = run_dir / "statistical_analysis.json"
+                    self._write_json(statistical_path, statistical_analysis)
+                    manifest["artifacts"]["statistical_analysis_data"] = (
+                        self._relative(statistical_path, run_dir)
+                    )
+                    friedman = statistical_analysis["friedman"]
+                    nemenyi = statistical_analysis["nemenyi"]
+                    cd_data = statistical_analysis["critical_difference_diagram"]
+                    manifest["summary"]["statistical_analysis"] = {
+                        "friedman_status": friedman.get("status"),
+                        "friedman_significant": friedman.get("significant"),
+                        "friedman_p_value": friedman.get("p_value"),
+                        "nemenyi_status": (
+                            nemenyi.get("status") if isinstance(nemenyi, dict) else "not_run"
+                        ),
+                        "critical_difference_status": (
+                            cd_data.get("status") if isinstance(cd_data, dict) else "not_run"
+                        ),
+                    }
+
+                    if isinstance(cd_data, dict) and cd_data.get("status") == "available":
+                        cd_plot = CriticalDifferencePlotter.plot(
+                            prepared,
+                            cd_data,
+                            run_dir / "plots",
+                            formats=output_formats,
+                            dpi=dpi,
+                        )
+                        cd_plot_path = run_dir / "critical_difference_diagram.json"
+                        self._write_json(cd_plot_path, cd_plot)
+                        manifest["artifacts"].update({
+                            "critical_difference_data": self._relative(
+                                cd_plot_path, run_dir
+                            ),
+                            "critical_difference_plots": [
+                                {
+                                    **item,
+                                    "path": self._relative(item["path"], run_dir),
+                                }
+                                for item in cd_plot["files"]
+                            ],
+                        })
+                        manifest["summary"]["critical_difference"] = {
+                            **cd_plot["summary"],
+                            "status": "available",
+                            "critical_difference": cd_plot["critical_difference"],
+                        }
+                    else:
+                        reason = (
+                            cd_data.get("reason", "Critical Difference data unavailable.")
+                            if isinstance(cd_data, dict)
+                            else "Critical Difference analysis was not run."
+                        )
+                        manifest["summary"]["critical_difference"] = {
+                            "status": "not_available",
+                            "reason": reason,
+                        }
+                        manifest["warnings"].append({
+                            "type": "critical_difference_not_available",
+                            "message": reason,
+                        })
 
             if convergence.get("exclusions"):
                 manifest["warnings"].append({
