@@ -92,7 +92,7 @@ def test_analysis_run_persists_manifest_and_convergence_json(
         y_scale,
     ):
         assert convergence == CONVERGENCE
-        assert Path(output_dir).name == "plots"
+        assert Path(output_dir).as_posix().endswith("plots/convergence/overview")
         assert formats == ("svg", "png")
         assert show_std is True
         assert dpi == 300
@@ -141,7 +141,7 @@ def test_analysis_run_persists_manifest_and_convergence_json(
     assert [
         item["path"]
         for item in result["manifest"]["artifacts"]["convergence_plots"]
-    ] == ["plots/convergence.svg", "plots/convergence.png"]
+    ] == ["plots/convergence/overview/convergence.svg", "plots/convergence/overview/convergence.png"]
 
     manifest_path = Path(result["manifest_path"])
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -355,6 +355,7 @@ def test_analysis_run_persists_average_rank_artifacts(
         assert formats == ("svg", "png")
         assert dpi == 300
         output = Path(output_dir)
+        assert output.as_posix().endswith("plots/average_rank/overview")
         output.mkdir(parents=True, exist_ok=True)
         svg_path = output / "average_rank.svg"
         svg_path.write_text("<svg/>", encoding="utf-8")
@@ -372,6 +373,7 @@ def test_analysis_run_persists_average_rank_artifacts(
         assert value == prepared
         assert formats == ("svg", "png")
         output = Path(output_dir)
+        assert output.as_posix().endswith("plots/rank_comparison/overview")
         output.mkdir(parents=True, exist_ok=True)
         svg_path = output / "rank_comparison.svg"
         svg_path.write_text("<svg/>", encoding="utf-8")
@@ -392,12 +394,18 @@ def test_analysis_run_persists_average_rank_artifacts(
         assert value == TRIAL_FITNESS
         assert formats == ("svg", "png")
         output = Path(output_dir)
-        output.mkdir(parents=True, exist_ok=True)
-        svg_path = output / "box_plot.svg"
+        assert output.as_posix().endswith("plots/box_plot")
+        overview = output / "overview"
+        individual = output / "individual"
+        report = output / "report"
+        overview.mkdir(parents=True, exist_ok=True)
+        individual.mkdir(parents=True, exist_ok=True)
+        report.mkdir(parents=True, exist_ok=True)
+        svg_path = overview / "box_plot.svg"
         svg_path.write_text("<svg/>", encoding="utf-8")
-        individual_path = output / "box_plot_problem_001.svg"
+        individual_path = individual / "box_plot_problem_001.svg"
         individual_path.write_text("<svg/>", encoding="utf-8")
-        pdf_path = output / "box_plot.pdf"
+        pdf_path = report / "box_plot.pdf"
         pdf_path.write_bytes(b"%PDF")
         return {
             "files": [{"path": str(svg_path), "format": "svg"}],
@@ -468,23 +476,23 @@ def test_analysis_run_persists_average_rank_artifacts(
     )
     assert manifest["artifacts"]["average_rank_data"] == "average_rank.json"
     assert manifest["artifacts"]["average_rank_plots"][0]["path"] == (
-        "plots/average_rank.svg"
+        "plots/average_rank/overview/average_rank.svg"
     )
     assert manifest["summary"]["rank_comparison"]["status"] == "available"
     assert manifest["artifacts"]["rank_comparison_data"] == "rank_comparison.json"
     assert manifest["artifacts"]["rank_comparison_plots"][0]["path"] == (
-        "plots/rank_comparison.svg"
+        "plots/rank_comparison/overview/rank_comparison.svg"
     )
     assert manifest["summary"]["box_plot"]["status"] == "available"
     assert manifest["artifacts"]["trial_fitness_data"] == "trial_fitness.json"
     assert manifest["artifacts"]["box_plot_data"] == "box_plot.json"
     assert manifest["artifacts"]["box_plot_plots"][0]["path"] == (
-        "plots/box_plot.svg"
+        "plots/box_plot/overview/box_plot.svg"
     )
     assert manifest["artifacts"]["box_plot_individual_plots"][0]["path"] == (
-        "plots/box_plot_problem_001.svg"
+        "plots/box_plot/individual/box_plot_problem_001.svg"
     )
-    assert manifest["artifacts"]["box_plot_pdf"]["path"] == "plots/box_plot.pdf"
+    assert manifest["artifacts"]["box_plot_pdf"]["path"] == "plots/box_plot/report/box_plot.pdf"
     assert manifest["configuration"]["box_plot"]["problems_per_page"] == 6
     assert manifest["summary"]["critical_difference"]["status"] == "available"
     assert manifest["artifacts"]["statistical_analysis_data"] == (
@@ -494,7 +502,7 @@ def test_analysis_run_persists_average_rank_artifacts(
         "critical_difference_diagram.json"
     )
     assert manifest["artifacts"]["critical_difference_plots"][0]["path"] == (
-        "plots/critical_difference.svg"
+        "plots/critical_difference/overview/critical_difference.svg"
     )
 
     run_dir = Path(result["run_dir"])
