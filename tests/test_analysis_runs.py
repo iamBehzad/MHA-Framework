@@ -690,3 +690,81 @@ def test_analysis_run_warns_when_average_rank_is_not_available(
         for item in result["manifest"]["warnings"]
     )
     assert result["manifest"]["status"] == "completed_with_warnings"
+
+
+def test_analysis_run_can_generate_optional_diagnostic_plots(tmp_path, monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergenceAnalyzer.analyze_campaign",
+        lambda campaign: CONVERGENCE,
+    )
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergencePlotter.plot_campaign",
+        lambda *args, **kwargs: {
+            "files": [],
+            "skipped_groups": [],
+            "summary": {"plot_group_count": 0, "file_count": 0},
+        },
+    )
+
+    def fake_diagnostic_plot_campaign(
+        campaign,
+        convergence,
+        output_dir,
+        *,
+        formats,
+        dpi,
+    ):
+        captured["campaign"] = campaign
+        captured["convergence"] = convergence
+        captured["output_dir"] = Path(output_dir)
+        captured["formats"] = formats
+        captured["dpi"] = dpi
+        return {
+            "output_dir": str(output_dir),
+            "trial_diagnostics": [],
+            "single_algorithm_convergence": [],
+            "skipped_trials": [],
+            "skipped_convergence": [],
+            "summary": {
+                "trial_count_with_diagnostics": 0,
+                "single_convergence_plot_count": 0,
+                "trial_plot_file_count": 0,
+                "convergence_plot_file_count": 0,
+                "total_plot_file_count": 0,
+            },
+        }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.DiagnosticPlotter.plot_campaign",
+        fake_diagnostic_plot_campaign,
+    )
+
+    engine = FakeEngine()
+    result = AnalysisRunRunner(
+        analysis_root_dir=tmp_path / "analysis_runs",
+        engine=engine,
+    ).run_campaign(
+        "campaign_test",
+        run_id="run_diagnostics",
+        include_average_rank=False,
+        include_diagnostic_plots=True,
+    )
+
+    assert captured["campaign"] is engine.campaign
+    assert captured["convergence"] == CONVERGENCE
+    assert captured["output_dir"].as_posix().endswith("plots/diagnostics")
+    assert captured["formats"] == ("svg", "png")
+    assert captured["dpi"] == 300
+    assert result["manifest"]["configuration"]["include_diagnostic_plots"] is True
+    assert result["manifest"]["artifacts"]["diagnostic_plot_data"] == (
+        "diagnostic_plotting.json"
+    )
+    assert result["manifest"]["summary"]["diagnostic_plots"][
+        "total_plot_file_count"
+    ] == 0
+    assert result["manifest"]["warnings"][0]["type"] == (
+        "diagnostic_plots_not_available"
+    )
+
