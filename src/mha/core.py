@@ -7,6 +7,8 @@ from typing import Any
 import numpy as np
 from mealpy import FloatVar, Problem
 
+from mha.diagnostics import DiagnosticConfig, DiagnosticRecorder
+
 
 def _validate_dimension(dimension: int) -> int:
     """Validate and normalize the optimization dimension."""
@@ -148,6 +150,7 @@ class EvaluationTracker:
         self,
         objective_function=None,
         minmax: str = "min",
+        diagnostic_recorder: DiagnosticRecorder | None = None,
     ):
         if (
             objective_function is not None
@@ -162,13 +165,50 @@ class EvaluationTracker:
                 "minmax must be either 'min' or 'max'."
             )
 
+        if diagnostic_recorder is not None and not isinstance(
+            diagnostic_recorder, DiagnosticRecorder
+        ):
+            raise TypeError(
+                "diagnostic_recorder must be a DiagnosticRecorder or None."
+            )
+
         self.objective_function = objective_function
         self.minmax = minmax
+        self.diagnostic_recorder = diagnostic_recorder
+        self.diagnostics_error = None
 
         self.fe_count = 0
         self.best_fitness = None
         self.best_solution = None
         self.convergence = []
+
+
+    def _record_diagnostic_evaluation(
+        self,
+        *,
+        fe: int,
+        candidate: np.ndarray,
+        fitness: float | None,
+        status: str,
+    ) -> None:
+        """Record diagnostics without allowing instrumentation to affect optimization."""
+        if self.diagnostic_recorder is None:
+            return
+
+        try:
+            self.diagnostic_recorder.record_evaluation(
+                fe=fe,
+                position=candidate.tolist(),
+                fitness=fitness,
+                status=status,
+            )
+        except Exception as exc:
+            # Diagnostics are observational only; a recording failure must
+            # never change objective evaluation or optimizer behavior.
+            if self.diagnostics_error is None:
+                self.diagnostics_error = (
+                    f"{type(exc).__name__}: {exc}"
+                )
 
     def bind_objective_function(
         self,
@@ -248,12 +288,26 @@ class EvaluationTracker:
         candidate = np.asarray(solution).copy()
 
         self.fe_count += 1
+        fe = self.fe_count
 
-        raw_fitness = self.objective_function(
-            candidate.copy()
+        try:
+            raw_fitness = self.objective_function(candidate.copy())
+            fitness = self._validate_fitness(raw_fitness)
+        except Exception:
+            self._record_diagnostic_evaluation(
+                fe=fe,
+                candidate=candidate,
+                fitness=None,
+                status="failed",
+            )
+            raise
+
+        self._record_diagnostic_evaluation(
+            fe=fe,
+            candidate=candidate,
+            fitness=fitness,
+            status="success",
         )
-
-        fitness = self._validate_fitness(raw_fitness)
 
         if self._is_better(fitness):
             self.best_fitness = fitness
