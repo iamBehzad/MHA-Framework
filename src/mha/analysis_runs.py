@@ -150,6 +150,11 @@ class AnalysisRunRunner:
                 "show_standard_deviation": show_std,
                 "plot_dpi": dpi,
                 "y_scale": y_scale,
+                "box_plot": {
+                    "problems_per_page": BoxPlotter.DEFAULT_PROBLEMS_PER_PAGE,
+                    "individual_plots": True,
+                    "multipage_pdf": True,
+                },
             },
             "artifacts": {},
             "summary": {},
@@ -256,7 +261,19 @@ class AnalysisRunRunner:
                             }
                             for item in box_plot["files"]
                         ],
+                        "box_plot_individual_plots": [
+                            {
+                                **item,
+                                "path": self._relative(item["path"], run_dir),
+                            }
+                            for item in box_plot.get("individual_files", [])
+                        ],
                     })
+                    if box_plot.get("pdf_file"):
+                        manifest["artifacts"]["box_plot_pdf"] = {
+                            **box_plot["pdf_file"],
+                            "path": self._relative(box_plot["pdf_file"]["path"], run_dir),
+                        }
                     manifest["summary"]["box_plot"] = {
                         **box_plot["summary"],
                         "status": "available",
