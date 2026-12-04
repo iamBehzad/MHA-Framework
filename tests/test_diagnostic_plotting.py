@@ -254,3 +254,56 @@ def test_plot_campaign_creates_trial_diagnostics_and_single_algorithm_curve(tmp_
     assert result["skipped_trials"] == []
     assert result["skipped_convergence"] == []
 
+
+def test_campaign_diagnostics_require_and_respect_proposed_algorithm_selection(tmp_path):
+    proposed = make_trial()
+    baseline = make_trial()
+    baseline["identity"]["trial_id"] = "trial_8"
+    baseline["identity"]["seed"] = 8
+    baseline["configuration"]["algorithm_name"] = "DE"
+
+    campaign = {
+        "campaign_id": "multi_algorithm_campaign",
+        "experiments": [
+            {
+                "experiment_id": "experiment_1",
+                "trials": [proposed, baseline],
+            }
+        ],
+    }
+    convergence_data = {
+        "records": [
+            {
+                "algorithm": {"name": name},
+                "problem": {"name": "Sphere"},
+                "minmax": "min",
+                "trial_count": 1,
+                "summary": [
+                    {"fe": 1, "mean": 1.0, "median": 1.0, "standard_deviation": None},
+                    {"fe": 2, "mean": 0.5, "median": 0.5, "standard_deviation": None},
+                ],
+            }
+            for name in ("ARDE", "DE")
+        ]
+    }
+
+    with pytest.raises(ValueError, match="diagnostic_algorithm"):
+        DiagnosticPlotter.plot_campaign(
+            campaign,
+            convergence_data,
+            tmp_path / "ambiguous",
+        )
+
+    result = DiagnosticPlotter.plot_campaign(
+        campaign,
+        convergence_data,
+        tmp_path / "selected",
+        diagnostic_algorithm="ARDE",
+    )
+
+    assert result["diagnostic_algorithm"] == "ARDE"
+    assert result["summary"]["trial_count_with_diagnostics"] == 1
+    assert result["summary"]["single_convergence_plot_count"] == 1
+    assert result["trial_diagnostics"][0]["seed"] == 7
+    assert result["single_algorithm_convergence"][0]["algorithm"] == "ARDE"
+
