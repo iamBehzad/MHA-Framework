@@ -1,96 +1,252 @@
-import numpy as np
 from collections import deque
+from numbers import Real
+
+import numpy as np
 from mealpy.optimizer import Optimizer
 
 
 class ARDE(Optimizer):
-    def __init__(self, epoch=1000, pop_size=50, memory_size=20, archive_rate=0.1, **kwargs):
+    """
+    Adaptive Reinforcement Differential Evolution.
+
+    Five mutation strategies are selected by an epsilon-greedy policy.
+    A bounded reward memory estimates each strategy's recent performance.
+    Successfully replaced parent solutions are retained in an archive and
+    may participate in differential mutation vectors.
+
+    The implementation follows Mealpy's Optimizer lifecycle and uses the
+    per-solve NumPy Generator supplied by Mealpy.
+    """
+
+    STRATEGIES = (
+        "rand_1",
+        "best_1",
+        "current_to_best_1",
+        "best_2",
+        "rand_2",
+    )
+
+    def __init__(
+        self,
+        epoch: int = 1000,
+        pop_size: int = 50,
+        memory_size: int = 20,
+        archive_rate: float = 0.1,
+        epsilon: float = 0.1,
+        learning_rate: float = 0.1,
+        **kwargs,
+    ) -> None:
         super().__init__(**kwargs)
-        self.epoch = epoch
-        self.pop_size = pop_size
-        self.memory_size = memory_size
-        self.archive_rate = archive_rate
 
-    def initialization(self):
-        self.lb = self.problem.lb
-        self.ub = self.problem.ub
-        self.n_dims = self.problem.n_dims
+        self.epoch = self.validator.check_int("epoch", epoch, [1, 100000])
+        # rand/2 needs five distinct donors in addition to the target.
+        self.pop_size = self.validator.check_int("pop_size", pop_size, [6, 10000])
+        self.memory_size = self.validator.check_int(
+            "memory_size", memory_size, [1, 100000]
+        )
 
-        self.pop = self.generate_population(self.pop_size)
-        self.best = self.get_best_agent(self.pop, minmax="min")
-        self.strategy_names = ["rand_1", "best_1", "rand_to_best_1", "best_2", "rand_2"]
-        self.q_values = {name: 0.0 for name in self.strategy_names}
-        self.memory = {name: deque(maxlen=self.memory_size) for name in self.strategy_names}
-        self.archive = deque(maxlen=int(self.archive_rate * self.pop_size))
+        if (
+            isinstance(archive_rate, bool)
+            or not isinstance(archive_rate, Real)
+            or not np.isfinite(archive_rate)
+            or not 0.0 < float(archive_rate) <= 1.0
+        ):
+            raise ValueError("archive_rate must be a finite number in (0, 1].")
 
-    def evolve(self, epoch):
-        new_pop = []
-        for i in range(self.pop_size):
-            strategy = self._select_strategy(epsilon=0.1)
-            F_i = np.clip(np.random.normal(0.5, 0.3), 0.1, 1.0)
-            CR_i = np.clip(np.random.normal(0.9, 0.1), 0, 1)
+        if (
+            isinstance(epsilon, bool)
+            or not isinstance(epsilon, Real)
+            or not np.isfinite(epsilon)
+            or not 0.0 <= float(epsilon) <= 1.0
+        ):
+            raise ValueError("epsilon must be a finite number in [0, 1].")
 
-            new_solution = self._apply_strategy(strategy, i, F_i)
-            new_solution = self._crossover(self.pop[i].solution, new_solution, CR_i)
-            new_solution = np.clip(new_solution, self.lb, self.ub)
-            new_agent = self.generate_agent(new_solution)
+        if (
+            isinstance(learning_rate, bool)
+            or not isinstance(learning_rate, Real)
+            or not np.isfinite(learning_rate)
+            or not 0.0 < float(learning_rate) <= 1.0
+        ):
+            raise ValueError("learning_rate must be a finite number in (0, 1].")
 
-            parent_fit = self.pop[i].target.fitness
-            new_fit = new_agent.target.fitness
+        self.archive_rate = float(archive_rate)
+        self.epsilon = float(epsilon)
+        self.learning_rate = float(learning_rate)
 
-            better_agent = self.get_better_agent(new_agent, self.pop[i], minmax="min")
-            new_pop.append(better_agent)
+        self.set_parameters(
+            [
+                "epoch",
+                "pop_size",
+                "memory_size",
+                "archive_rate",
+                "epsilon",
+                "learning_rate",
+            ]
+        )
+        self.sort_flag = False
 
-            success = new_fit < parent_fit
-            reward = max(0, parent_fit - new_fit)
-            self._update_strategy(strategy, reward, success)
+    def initialize_variables(self) -> None:
+        """Initialize adaptive strategy state for each independent solve."""
+        self.strategy_memory = {
+            strategy: deque(maxlen=self.memory_size)
+            for strategy in self.STRATEGIES
+        }
+        self.strategy_values = {strategy: 0.0 for strategy in self.STRATEGIES}
+        archive_size = max(1, int(round(self.archive_rate * self.pop_size)))
+        self.archive = deque(maxlen=archive_size)
 
-            if better_agent.target.fitness < self.best.target.fitness:
-                self.archive.append(better_agent)
-                self.best = better_agent
+    def evolve(self, epoch: int) -> None:
+        """Generate and select one trial vector for every current agent."""
+        parents = self.pop
+        trials = []
+        self._strategy_for_trial = []
 
-        self.pop = new_pop
+        # Generate the complete trial population from the same parent
+        # population. This avoids order-dependent within-generation updates.
+        for index, parent in enumerate(parents):
+            strategy = self._select_strategy()
+            scaling_factor = float(
+                np.clip(self.generator.normal(loc=0.5, scale=0.3), 0.1, 1.0)
+            )
+            crossover_rate = float(
+                np.clip(self.generator.normal(loc=0.9, scale=0.1), 0.0, 1.0)
+            )
 
-    def _select_strategy(self, epsilon=0.1):
-        if np.random.rand() < epsilon:
-            return np.random.choice(self.strategy_names)
+            mutant = self._mutate(
+                strategy=strategy,
+                target_index=index,
+                scaling_factor=scaling_factor,
+            )
+            trial_solution = self._binomial_crossover(
+                parent.solution,
+                mutant,
+                crossover_rate,
+            )
+            trial_solution = self.correct_solution(trial_solution)
+            trials.append(self.generate_agent(trial_solution))
+
+        next_population = []
+        for index, trial in enumerate(trials):
+            parent = parents[index]
+            strategy = self._strategy_for_trial[index]
+
+            if self.compare_target(
+                trial.target,
+                parent.target,
+                self.problem.minmax,
+            ):
+                reward = self._normalized_reward(
+                    parent.target.fitness,
+                    trial.target.fitness,
+                )
+                self._record_reward(strategy, reward)
+                self.archive.append(parent.copy())
+                next_population.append(trial)
+            else:
+                self._record_reward(strategy, 0.0)
+                next_population.append(parent)
+
+        self.pop = next_population
+
+    def _select_strategy(self) -> str:
+        """Select a strategy using epsilon-greedy exploration."""
+        if self.generator.random() < self.epsilon:
+            selected = int(self.generator.integers(0, len(self.STRATEGIES)))
         else:
-            return max(self.q_values, key=self.q_values.get)
+            values = np.asarray(
+                [self.strategy_values[name] for name in self.STRATEGIES],
+                dtype=float,
+            )
+            best_value = np.max(values)
+            ties = np.flatnonzero(np.isclose(values, best_value))
+            selected = int(self.generator.choice(ties))
 
-    def _update_strategy(self, strategy, reward, success):
-        self.memory[strategy].append(reward)
-        avg_reward = np.mean(self.memory[strategy]) if self.memory[strategy] else 0.0
-        self.q_values[strategy] = 0.9 * self.q_values[strategy] + 0.1 * avg_reward
+        strategy = self.STRATEGIES[selected]
+        self._strategy_for_trial.append(strategy)
+        return strategy
 
-    def _apply_strategy(self, strategy, i, F):
-        idxs = [j for j in range(self.pop_size) if j != i]
-        r = lambda n: np.random.choice(idxs, n, replace=False)
-        x = self.pop[i].solution
-        x_best = self.best.solution
+    def _record_reward(self, strategy: str, reward: float) -> None:
+        memory = self.strategy_memory[strategy]
+        memory.append(float(reward))
+        self.strategy_values[strategy] = float(np.mean(memory))
+
+    def _normalized_reward(self, parent_fitness: float, trial_fitness: float) -> float:
+        """Return a bounded relative improvement reward for min or max."""
+        if self.problem.minmax == "min":
+            improvement = parent_fitness - trial_fitness
+        else:
+            improvement = trial_fitness - parent_fitness
+
+        if improvement <= 0.0:
+            return 0.0
+
+        scale = max(abs(float(parent_fitness)), 1.0)
+        return float(np.clip(improvement / scale, 0.0, 1.0))
+
+    def _sample_donors(self, target_index: int, count: int) -> list[np.ndarray]:
+        """
+        Sample distinct donor vectors from the population and archive.
+
+        The target individual is excluded. Archive members are historical
+        solutions and therefore remain eligible as difference-vector donors.
+        """
+        candidates = [
+            agent.solution
+            for index, agent in enumerate(self.pop)
+            if index != target_index
+        ]
+        candidates.extend(agent.solution for agent in self.archive)
+
+        if len(candidates) < count:
+            raise RuntimeError(
+                f"ARDE requires {count} distinct donor vectors; "
+                f"only {len(candidates)} are available."
+            )
+
+        indices = self.generator.choice(len(candidates), size=count, replace=False)
+        return [np.asarray(candidates[int(i)]).copy() for i in indices]
+
+    def _mutate(
+        self,
+        strategy: str,
+        target_index: int,
+        scaling_factor: float,
+    ) -> np.ndarray:
+        """Apply one of the five configured differential mutation strategies."""
+        target = self.pop[target_index].solution
+        best = self.g_best.solution
+        factor = scaling_factor
 
         if strategy == "rand_1":
-            r1, r2, r3 = r(3)
-            return self.pop[r1].solution + F * (self.pop[r2].solution - self.pop[r3].solution)
+            r1, r2, r3 = self._sample_donors(target_index, 3)
+            return r1 + factor * (r2 - r3)
 
-        elif strategy == "best_1":
-            r1, r2 = r(2)
-            return x_best + F * (self.pop[r1].solution - self.pop[r2].solution)
+        if strategy == "best_1":
+            r1, r2 = self._sample_donors(target_index, 2)
+            return best + factor * (r1 - r2)
 
-        elif strategy == "rand_to_best_1":
-            r1, r2 = r(2)
-            return x + F * (x_best - x) + F * (self.pop[r1].solution - self.pop[r2].solution)
+        if strategy == "current_to_best_1":
+            r1, r2 = self._sample_donors(target_index, 2)
+            return target + factor * (best - target) + factor * (r1 - r2)
 
-        elif strategy == "best_2":
-            r1, r2 = r(2)
-            return x + F * (x_best - x) + F * (self.pop[r1].solution - self.pop[r2].solution)
+        if strategy == "best_2":
+            r1, r2, r3, r4 = self._sample_donors(target_index, 4)
+            return best + factor * (r1 - r2) + factor * (r3 - r4)
 
-        elif strategy == "rand_2":
-            r1, r2, r3, r4, r5 = r(5)
-            return self.pop[r1].solution + F * (self.pop[r2].solution - self.pop[r3].solution) + F * (self.pop[r4].solution - self.pop[r5].solution)
+        if strategy == "rand_2":
+            r1, r2, r3, r4, r5 = self._sample_donors(target_index, 5)
+            return r1 + factor * (r2 - r3) + factor * (r4 - r5)
 
-    def _crossover(self, target, mutant, CR):
-        trial = np.copy(target)
-        for j in range(self.n_dims):
-            if np.random.rand() < CR or j == np.random.randint(self.n_dims):
-                trial[j] = mutant[j]
-        return trial
+        raise ValueError(f"Unknown ARDE mutation strategy: {strategy!r}")
+
+    def _binomial_crossover(
+        self,
+        target: np.ndarray,
+        mutant: np.ndarray,
+        crossover_rate: float,
+    ) -> np.ndarray:
+        """Apply binomial crossover and guarantee at least one mutant gene."""
+        mask = self.generator.random(self.problem.n_dims) < crossover_rate
+        forced_index = int(self.generator.integers(0, self.problem.n_dims))
+        mask[forced_index] = True
+        return np.where(mask, mutant, target).astype(float, copy=False)
