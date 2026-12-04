@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
+from scipy.stats import rankdata
 from matplotlib.figure import Figure
 
 from mha.statistics import StatisticalAnalyzer
@@ -1862,12 +1863,30 @@ class PairwiseStatisticalComparisonPlotter:
             if w_item.get("problem_count") != len(problem_ids) or sum(counts) != len(problem_ids):
                 raise ValueError(f"Win/tie/loss counts do not match complete problems for {pair_id!r}.")
 
+            differences = (
+                ranks[:, algorithm_ids.index(algorithm_a)]
+                - ranks[:, algorithm_ids.index(algorithm_b)]
+            )
+            nonzero = np.abs(differences) > 1e-12
+            if np.any(nonzero):
+                signed_ranks = rankdata(np.abs(differences[nonzero]), method="average")
+                nonzero_differences = differences[nonzero]
+                a_rank_sum = float(signed_ranks[nonzero_differences < 0].sum())
+                b_rank_sum = float(signed_ranks[nonzero_differences > 0].sum())
+                rank_biserial = (
+                    (a_rank_sum - b_rank_sum) / (a_rank_sum + b_rank_sum)
+                    if a_rank_sum + b_rank_sum > 0 else 0.0
+                )
+            else:
+                rank_biserial = 0.0
+
             normalized[pair_id] = {
                 "algorithm_a": algorithm_a,
                 "algorithm_b": algorithm_b,
                 "raw_p_value": float(raw_p),
                 "holm_adjusted_p_value": float(adjusted_p),
                 "significant_holm": significant,
+                "rank_biserial_effect": float(rank_biserial),
                 "algorithm_a_wins": counts[0],
                 "ties": counts[1],
                 "algorithm_b_wins": counts[2],
@@ -1905,15 +1924,22 @@ class PairwiseStatisticalComparisonPlotter:
                         else f"{column_id}__vs__{row_id}"
                     )
                     pair = normalized[pair_id]
+                    row_effect = (
+                        pair["rank_biserial_effect"]
+                        if row_id == pair["algorithm_a"]
+                        else -pair["rank_biserial_effect"]
+                    )
                     if row_index < column_index:
                         row_cells.append({
                             "row_algorithm_id": row_id,
                             "column_algorithm_id": column_id,
                             "kind": "wilcoxon_holm",
                             "adjusted_p_value": pair["holm_adjusted_p_value"],
+                            "rank_biserial_effect": row_effect,
                             "significant": pair["significant_holm"],
                             "text": (
                                 f"p_adj = {pair['holm_adjusted_p_value']:.3f}\n"
+                                f"r_rb = {row_effect:+.2f} · "
                                 f"{'*' if pair['significant_holm'] else 'ns'}"
                             ),
                         })
@@ -1935,16 +1961,18 @@ class PairwiseStatisticalComparisonPlotter:
                             "wins": wins,
                             "ties": ties,
                             "losses": losses,
+                            "rank_biserial_effect": row_effect,
                             "text": f"W–T–L\n{wins}–{ties}–{losses}",
                         })
             matrix.append(row_cells)
 
         destination = Path(output_dir)
         destination.mkdir(parents=True, exist_ok=True)
-        figure_size = (max(8.0, 1.8 * len(ordered_ids) + 3.2),
-                       max(6.5, 1.45 * len(ordered_ids) + 3.4))
-        figure = Figure(figsize=figure_size, constrained_layout=True)
+        figure_size = (max(9.0, 1.9 * len(ordered_ids) + 3.2),
+                       max(7.0, 1.5 * len(ordered_ids) + 3.8))
+        figure = Figure(figsize=figure_size, constrained_layout=False)
         axis = figure.subplots()
+        axis.set_position([0.19, 0.23, 0.72, 0.57])
         axis.set_xlim(-0.5, len(ordered_ids) - 0.5)
         axis.set_ylim(len(ordered_ids) - 0.5, -0.5)
         axis.set_aspect("equal")
@@ -1952,19 +1980,19 @@ class PairwiseStatisticalComparisonPlotter:
             spine.set_visible(False)
         axis.tick_params(axis="both", length=0)
 
+        from matplotlib import colormaps
         from matplotlib.patches import Rectangle
 
+        effect_cmap = colormaps["RdYlGn"]
         for row_index, row in enumerate(matrix):
             for column_index, cell in enumerate(row):
                 if cell["kind"] == "diagonal":
-                    facecolor = "#E8E8E8"
-                    text_color = "#555555"
-                elif cell["kind"] == "wilcoxon_holm":
-                    facecolor = "#F4CCCC" if cell["significant"] else "#F1F3F5"
-                    text_color = "#7F1D1D" if cell["significant"] else "#333333"
+                    facecolor = "#E9ECEF"
+                    text_color = "#495057"
                 else:
-                    facecolor = "#E8F0F7"
-                    text_color = "#243B53"
+                    effect = max(-1.0, min(1.0, cell["rank_biserial_effect"]))
+                    facecolor = effect_cmap(0.5 + 0.5 * effect)
+                    text_color = "#202124"
                 axis.add_patch(Rectangle(
                     (column_index - 0.47, row_index - 0.47),
                     0.94, 0.94,
@@ -1989,17 +2017,27 @@ class PairwiseStatisticalComparisonPlotter:
         axis.xaxis.tick_top()
         axis.tick_params(axis="both", length=0, pad=10, labelsize=9)
         axis.set_title(
-            "Pairwise Statistical Comparison\n"
-            f"Wilcoxon signed-rank · Holm correction · {len(problem_ids)} complete problems",
-            fontsize=13,
+            "Inferential Pairwise Algorithm Comparison",
+            fontsize=14,
+            fontweight="semibold",
             pad=28,
         )
         figure.text(
-            0.5, 0.025,
-            f"Upper triangle: Holm-adjusted p-value (* significant at α = {alpha:.2f}; ns = not significant)  "
-            "·  Lower triangle: row algorithm W–T–L against column algorithm\n"
-            "Wilcoxon observations are per-problem ranks; W–T–L is descriptive and is not a significance test.",
-            ha="center", va="bottom", fontsize=8.5, color="#555555",
+            0.5, 0.135,
+            f"Wilcoxon signed-rank on per-problem ranks · Holm correction · "
+            f"{len(problem_ids)} complete problems · α = {alpha:.2f}",
+            ha="center", va="center", fontsize=9, color="#495057",
+        )
+        figure.text(
+            0.5, 0.085,
+            "Upper triangle: Holm-adjusted p-value and paired rank-biserial effect size (r_rb)",
+            ha="center", va="center", fontsize=8.5, color="#495057",
+        )
+        figure.text(
+            0.5, 0.045,
+            "Lower triangle: row W–T–L against column · Green = row advantage, red = column advantage · "
+            "W–T–L is descriptive, not a significance test",
+            ha="center", va="center", fontsize=8.2, color="#495057",
         )
 
         campaign_id = prepared.get("campaign_id", "campaign")
