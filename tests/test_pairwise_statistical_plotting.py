@@ -121,7 +121,7 @@ def test_pairwise_plot_exports_svg_and_png(tmp_path):
     assert result["matrix"][2][1]["ties"] == 1
     assert result["matrix"][2][1]["losses"] == 2
     assert result["statistical_unit"] == "problem"
-    assert "do not establish statistical significance" in result["interpretation"]
+    assert "No p-values or inferential claims" in result["interpretation"]
 
 
 def test_pairwise_plot_does_not_require_wilcoxon_in_descriptive_mode(tmp_path):
