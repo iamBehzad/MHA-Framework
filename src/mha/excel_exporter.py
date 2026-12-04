@@ -730,48 +730,61 @@ class ExcelExporter:
     @classmethod
     def _performance_best_cells(cls, aggregation: dict) -> set[tuple[int, int]]:
         """Bold the best Min/Mean/Max values for each problem and direction."""
+        records = sorted(
+            aggregation.get("records", []),
+            key=lambda item: (
+                str((item.get("problem") or {}).get("name")),
+                str((item.get("algorithm") or {}).get("name")),
+            ),
+        )
         grouped: dict[str, list[dict]] = {}
-        for record in aggregation.get("records", []):
+        for record in records:
             problem = (record.get("problem") or {}).get("name")
             if problem is not None:
                 grouped.setdefault(str(problem), []).append(record)
 
-        bold: set[tuple[int, int]] = set()
-        for row_index, (problem_name, records) in enumerate(
-            sorted(grouped.items()), start=2
-        ):
+        best_by_problem: dict[str, dict[str, float]] = {}
+        for problem, group in grouped.items():
             direction = str(
-                (records[0].get("problem") or {}).get("minmax") or "min"
+                (group[0].get("problem") or {}).get("minmax") or "min"
             ).lower()
-            for field, column in (
-                ("minimum_fitness", 3),
-                ("mean_fitness", 4),
-                ("maximum_fitness", 5),
+            best_by_problem[problem] = {}
+            for field in (
+                "minimum_fitness",
+                "mean_fitness",
+                "maximum_fitness",
             ):
                 values = [
                     record.get(field)
-                    for record in records
+                    for record in group
                     if isinstance(record.get(field), (int, float))
                     and not isinstance(record.get(field), bool)
                     and math.isfinite(float(record.get(field)))
                 ]
-                if not values:
-                    continue
-                best = max(values) if direction == "max" else min(values)
-                for record in records:
-                    value = record.get(field)
-                    if isinstance(value, (int, float)) and not isinstance(value, bool):
-                        if math.isfinite(float(value)) and value == best:
-                            algorithm = (record.get("algorithm") or {}).get("name")
-                            # Rows are ordered by problem then algorithm, matching
-                            # _performance_summary_rows exactly.
-                            ordered_algorithms = sorted(
-                                str((item.get("algorithm") or {}).get("name"))
-                                for item in records
-                            )
-                            if algorithm is not None and str(algorithm) in ordered_algorithms:
-                                row_offset = ordered_algorithms.index(str(algorithm))
-                                bold.add((row_index + row_offset, column))
+                if values:
+                    best_by_problem[problem][field] = (
+                        max(values) if direction == "max" else min(values)
+                    )
+
+        columns = {
+            "minimum_fitness": 3,
+            "mean_fitness": 4,
+            "maximum_fitness": 5,
+        }
+        bold: set[tuple[int, int]] = set()
+        for row_index, record in enumerate(records, start=2):
+            problem = str((record.get("problem") or {}).get("name"))
+            for field, column in columns.items():
+                value = record.get(field)
+                best = best_by_problem.get(problem, {}).get(field)
+                if (
+                    best is not None
+                    and isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(float(value))
+                    and value == best
+                ):
+                    bold.add((row_index, column))
         return bold
 
     @classmethod
