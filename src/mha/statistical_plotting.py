@@ -2129,10 +2129,11 @@ class PairwiseStatisticalComparisonPlotter:
                 "status": "available",
             },
             "interpretation": (
-                "The upper triangle reports Holm-adjusted p-values from paired "
-                "Wilcoxon signed-rank tests on per-problem algorithm ranks. "
-                "The lower triangle reports descriptive wins, ties, and losses "
-                "for the row algorithm against the column algorithm. W/T/L counts "
-                "do not establish statistical significance."
+                "The upper triangle reports Holm-adjusted p-values and paired "
+                "rank-biserial effect sizes computed from per-problem rank differences. "
+                "Positive r_rb favors the row algorithm; negative r_rb favors the "
+                "column algorithm. Cell color encodes effect direction and magnitude. "
+                "The lower triangle reports descriptive wins, ties, and losses; "
+                "W/T/L counts do not establish statistical significance."
             ),
         }
