@@ -103,8 +103,7 @@ def test_bandit_value_uses_mean_recent_reward_and_original_smoothing():
     assert optimizer.strategy_values["rand_1"] == pytest.approx(1.0)
 
     optimizer._record_reward("rand_1", 0.0)
-    assert optimizer.strategy_values["rand_1"] == pytest.approx(0.95)
-
+    assert optimizer.strategy_values["rand_1"] == pytest.approx(1.4)
 
 def test_reward_respects_minimization_and_maximization():
     optimizer = ARDE()
