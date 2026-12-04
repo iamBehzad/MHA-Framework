@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 from mealpy import FloatVar, Problem
 
-from mha.diagnostics import DiagnosticConfig, DiagnosticRecorder
+from mha.diagnostics import DiagnosticRecorder
 
 
 def _validate_dimension(dimension: int) -> int:
