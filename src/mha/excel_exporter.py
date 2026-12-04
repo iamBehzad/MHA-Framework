@@ -728,6 +728,53 @@ class ExcelExporter:
         return rows
 
     @classmethod
+    def _performance_best_cells(cls, aggregation: dict) -> set[tuple[int, int]]:
+        """Bold the best Min/Mean/Max values for each problem and direction."""
+        grouped: dict[str, list[dict]] = {}
+        for record in aggregation.get("records", []):
+            problem = (record.get("problem") or {}).get("name")
+            if problem is not None:
+                grouped.setdefault(str(problem), []).append(record)
+
+        bold: set[tuple[int, int]] = set()
+        for row_index, (problem_name, records) in enumerate(
+            sorted(grouped.items()), start=2
+        ):
+            direction = str(
+                (records[0].get("problem") or {}).get("minmax") or "min"
+            ).lower()
+            for field, column in (
+                ("minimum_fitness", 3),
+                ("mean_fitness", 4),
+                ("maximum_fitness", 5),
+            ):
+                values = [
+                    record.get(field)
+                    for record in records
+                    if isinstance(record.get(field), (int, float))
+                    and not isinstance(record.get(field), bool)
+                    and math.isfinite(float(record.get(field)))
+                ]
+                if not values:
+                    continue
+                best = max(values) if direction == "max" else min(values)
+                for record in records:
+                    value = record.get(field)
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        if math.isfinite(float(value)) and value == best:
+                            algorithm = (record.get("algorithm") or {}).get("name")
+                            # Rows are ordered by problem then algorithm, matching
+                            # _performance_summary_rows exactly.
+                            ordered_algorithms = sorted(
+                                str((item.get("algorithm") or {}).get("name"))
+                                for item in records
+                            )
+                            if algorithm is not None and str(algorithm) in ordered_algorithms:
+                                row_offset = ordered_algorithms.index(str(algorithm))
+                                bold.add((row_index + row_offset, column))
+        return bold
+
+    @classmethod
     def _convergence_data(
         cls, convergence: dict
     ) -> tuple[list[list[Any]], list[list[Any]]]:
@@ -873,6 +920,7 @@ class ExcelExporter:
             ["Problem", "Algorithm", "Min", "Mean", "Max", "Std",
              "Total FE", "Successful Trials"],
             cls._performance_summary_rows(campaign, aggregation),
+            bold_cells=cls._performance_best_cells(aggregation),
         )
 
         if convergence is not None:
