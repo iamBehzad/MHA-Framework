@@ -110,6 +110,7 @@ class AnalysisRunRunner:
         y_scale: str = "linear",
         include_average_rank: bool = True,
         include_diagnostic_plots: bool = False,
+        diagnostic_algorithm: str | None = None,
         statistic: str = "mean_fitness",
     ) -> dict[str, Any]:
         """Analyze a Campaign, render plots, and persist a manifest."""
@@ -119,6 +120,11 @@ class AnalysisRunRunner:
             raise TypeError("include_average_rank must be a boolean.")
         if not isinstance(include_diagnostic_plots, bool):
             raise TypeError("include_diagnostic_plots must be a boolean.")
+        if diagnostic_algorithm is not None and (
+            not isinstance(diagnostic_algorithm, str)
+            or not diagnostic_algorithm.strip()
+        ):
+            raise ValueError("diagnostic_algorithm must be a non-empty string or None.")
         if statistic not in ("mean_fitness", "median_fitness"):
             raise ValueError("statistic must be 'mean_fitness' or 'median_fitness'.")
         if isinstance(formats, str):
@@ -158,6 +164,7 @@ class AnalysisRunRunner:
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
                 "include_diagnostic_plots": include_diagnostic_plots,
+                "diagnostic_algorithm": diagnostic_algorithm,
                 "plot_formats": list(output_formats),
                 "show_standard_deviation": show_std,
                 "plot_dpi": dpi,
@@ -227,6 +234,7 @@ class AnalysisRunRunner:
                     campaign,
                     convergence,
                     run_dir / "plots" / "diagnostics",
+                    diagnostic_algorithm=diagnostic_algorithm,
                     formats=output_formats,
                     dpi=dpi,
                 )
