@@ -360,3 +360,25 @@ def test_box_plot_validates_problems_per_page(tmp_path, problems_per_page):
             tmp_path,
             problems_per_page=problems_per_page,
         )
+
+
+
+def test_box_plot_shortens_long_problem_ids_in_individual_filenames(tmp_path):
+    data = make_trial_fitness_data()
+    long_problem_id = "benchmark_" + "serialized_metadata_" * 30
+    for record in data["records"]:
+        record["problem_id"] = long_problem_id
+        record["problem"] = {
+            "name": "Long-ID benchmark",
+            "objective": "Synthetic",
+            "dimension": 10,
+            "minmax": "min",
+        }
+
+    result = BoxPlotter.plot(data, tmp_path, formats=("svg",), include_pdf=False)
+
+    assert len(result["individual_files"]) == 1
+    individual_path = Path(result["individual_files"][0]["path"])
+    assert individual_path.is_file()
+    assert len(individual_path.name) <= 120
+    assert result["individual_files"][0]["problem_id"] == long_problem_id
