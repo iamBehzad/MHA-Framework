@@ -21,7 +21,7 @@ class ARDE(Optimizer):
     STRATEGIES = (
         "rand_1",
         "best_1",
-        "current_to_best_1",
+        "rand_to_best_1",
         "best_2",
         "rand_2",
     )
@@ -168,7 +168,12 @@ class ARDE(Optimizer):
     def _record_reward(self, strategy: str, reward: float) -> None:
         memory = self.strategy_memory[strategy]
         memory.append(float(reward))
-        self.strategy_values[strategy] = float(np.mean(memory))
+        target_value = float(np.mean(memory))
+        previous_value = self.strategy_values[strategy]
+        self.strategy_values[strategy] = (
+            (1.0 - self.learning_rate) * previous_value
+            + self.learning_rate * target_value
+        )
 
     def _normalized_reward(self, parent_fitness: float, trial_fitness: float) -> float:
         """Return a bounded relative improvement reward for min or max."""
@@ -225,7 +230,7 @@ class ARDE(Optimizer):
             r1, r2 = self._sample_donors(target_index, 2)
             return best + factor * (r1 - r2)
 
-        if strategy == "current_to_best_1":
+        if strategy == "rand_to_best_1":
             r1, r2 = self._sample_donors(target_index, 2)
             return target + factor * (best - target) + factor * (r1 - r2)
 
