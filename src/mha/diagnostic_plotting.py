@@ -432,7 +432,7 @@ class DiagnosticPlotter:
                 color=line.get_color(),
                 alpha=0.18,
                 linewidth=0,
-                label="Mean ± standard deviation across trials",
+                label=f"{statistic.title()} ± standard deviation across trials",
             )
         direction = "minimization" if minmax == "min" else "maximization"
         axis.set_title(f"Single-Algorithm Convergence — {algorithm_name} on {problem_name}")
