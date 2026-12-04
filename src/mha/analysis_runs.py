@@ -15,12 +15,13 @@ from mha.analysis import AnalysisEngine
 from mha.aggregation import ResultAggregator
 from mha.comparison import ComparisonBuilder
 from mha.plotting import ConvergencePlotter
-from mha.reporting import ConvergenceAnalyzer
+from mha.reporting import ConvergenceAnalyzer, TrialFitnessAnalyzer
 from mha.statistics import StatisticalAnalyzer
 from mha.statistical_plotting import (
     AverageRankPlotter,
     CriticalDifferencePlotter,
     RankComparisonPlotter,
+    BoxPlotter,
 )
 
 
@@ -141,7 +142,7 @@ class AnalysisRunRunner:
             "status": "running",
             "configuration": {
                 "analyses": (
-                    ["convergence", "average_rank", "rank_comparison", "critical_difference"]
+                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot"]
                     if include_average_rank else ["convergence"]
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
@@ -227,6 +228,63 @@ class AnalysisRunRunner:
                             "for per-problem eligibility reasons."
                         ),
                     })
+                trial_fitness = TrialFitnessAnalyzer.analyze_campaign(campaign)
+                trial_fitness_path = run_dir / "trial_fitness.json"
+                self._write_json(trial_fitness_path, trial_fitness)
+                manifest["artifacts"]["trial_fitness_data"] = self._relative(
+                    trial_fitness_path, run_dir
+                )
+                trial_fitness_summary = trial_fitness.get("summary", {})
+                trial_algorithm_count = trial_fitness_summary.get("algorithm_count", 0)
+                trial_problem_count = trial_fitness_summary.get("problem_count", 0)
+
+                if trial_algorithm_count >= 2 and trial_problem_count >= 1:
+                    box_plot = BoxPlotter.plot(
+                        trial_fitness,
+                        run_dir / "plots",
+                        formats=output_formats,
+                        dpi=dpi,
+                    )
+                    box_plot_path = run_dir / "box_plot.json"
+                    self._write_json(box_plot_path, box_plot)
+                    manifest["artifacts"].update({
+                        "box_plot_data": self._relative(box_plot_path, run_dir),
+                        "box_plot_plots": [
+                            {
+                                **item,
+                                "path": self._relative(item["path"], run_dir),
+                            }
+                            for item in box_plot["files"]
+                        ],
+                    })
+                    manifest["summary"]["box_plot"] = {
+                        **box_plot["summary"],
+                        "status": "available",
+                    }
+                else:
+                    manifest["summary"]["box_plot"] = {
+                        "status": "not_available",
+                        "algorithm_count": trial_algorithm_count,
+                        "problem_count": trial_problem_count,
+                    }
+                    manifest["warnings"].append({
+                        "type": "box_plot_not_available",
+                        "message": (
+                            "Box plotting requires successful Trial fitness "
+                            "data from at least two algorithms and one problem."
+                        ),
+                    })
+
+                if trial_fitness.get("exclusions"):
+                    manifest["warnings"].append({
+                        "type": "trial_fitness_exclusions",
+                        "count": len(trial_fitness["exclusions"]),
+                        "message": (
+                            "Some Trial records were excluded from the fitness "
+                            "distribution analysis; see trial_fitness.json."
+                        ),
+                    })
+
                 if algorithm_count < 2 or complete_problem_count < 1:
                     manifest["warnings"].append({
                         "type": "average_rank_not_available",
