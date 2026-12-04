@@ -584,7 +584,7 @@ class BoxPlotter:
 
         data = [groups[(algorithm_id, problem_id)] for algorithm_id in available_ids]
         labels = [
-            f"{algorithm_names[algorithm_id]}\\n(n={len(groups[(algorithm_id, problem_id)])})"
+            f"{algorithm_names[algorithm_id]}\n(n={len(groups[(algorithm_id, problem_id)])})"
             for algorithm_id in available_ids
         ]
         box = axis.boxplot(
@@ -708,7 +708,7 @@ class BoxPlotter:
             title_lines.insert(1, page_label)
         if single_problem:
             title_lines.insert(1, f"Benchmark: {problems[problem_ids[0]].get('name', problem_ids[0])}")
-        figure.suptitle("\\n".join(title_lines), fontsize=12)
+        figure.suptitle("\n".join(title_lines), fontsize=12)
         return figure, summaries
 
     @classmethod
