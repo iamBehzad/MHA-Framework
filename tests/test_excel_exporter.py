@@ -224,6 +224,10 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
         "Mean Win Tie Loss",
         "Convergence Summary",
         "Convergence Trials",
+        "Publication Descriptive",
+        "Pairwise Wilcoxon",
+        "Average Ranks",
+        "Performance Summary",
     }
     assert expected.issubset(set(workbook.sheetnames))
 
@@ -247,6 +251,12 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
     assert workbook["Mean Win Tie Loss"]["A2"].value == "A vs B"
     assert workbook["Convergence Summary"].max_column == 8
     assert workbook["Convergence Trials"].max_column == 5
+    assert workbook["Publication Descriptive"].max_column == 4
+    assert workbook["Publication Descriptive"]["B2"].value == "Best"
+    assert workbook["Publication Descriptive"]["C2"].value == 0.1
+    assert workbook["Pairwise Wilcoxon"]["H2"].value.startswith("not_available")
+    assert workbook["Average Ranks"]["A2"].value == "A"
+    assert workbook["Performance Summary"]["G2"].value == 100
 
     styled = load_workbook(output, data_only=False)
     assert styled["Mean Comparison"]["C2"].font.bold is True
@@ -300,6 +310,10 @@ def test_export_supports_missing_optional_analysis_outputs(tmp_path):
         "Experiment Metadata",
         "Trial Results",
         "Descriptive Stats",
+        "Publication Descriptive",
+        "Pairwise Wilcoxon",
+        "Average Ranks",
+        "Performance Summary",
     ]
 
 
