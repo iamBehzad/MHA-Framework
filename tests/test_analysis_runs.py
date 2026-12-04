@@ -31,6 +31,39 @@ CONVERGENCE = {
 }
 
 
+
+TRIAL_FITNESS = {
+    "campaign_id": "campaign_test",
+    "records": [
+        {
+            "algorithm_id": "a",
+            "algorithm": {"name": "Algorithm A"},
+            "problem_id": "p1",
+            "problem": {"name": "Problem One", "objective": "Sphere", "dimension": 2, "minmax": "min"},
+            "trial_count": 2,
+            "values": [1.0, 2.0],
+            "trials": [],
+        },
+        {
+            "algorithm_id": "b",
+            "algorithm": {"name": "Algorithm B"},
+            "problem_id": "p1",
+            "problem": {"name": "Problem One", "objective": "Sphere", "dimension": 2, "minmax": "min"},
+            "trial_count": 2,
+            "values": [2.0, 3.0],
+            "trials": [],
+        },
+    ],
+    "exclusions": [],
+    "summary": {
+        "group_count": 2,
+        "algorithm_count": 2,
+        "problem_count": 1,
+        "included_trial_count": 4,
+        "excluded_record_count": 0,
+    },
+}
+
 class FakeEngine:
     def __init__(self, campaign=None, error=None):
         self.campaign = campaign if campaign is not None else CAMPAIGN
@@ -305,6 +338,10 @@ def test_analysis_run_persists_average_rank_artifacts(
         lambda campaign: {"campaign_id": "campaign_test"},
     )
     monkeypatch.setattr(
+        "mha.analysis_runs.TrialFitnessAnalyzer.analyze_campaign",
+        lambda campaign: TRIAL_FITNESS,
+    )
+    monkeypatch.setattr(
         "mha.analysis_runs.ComparisonBuilder.build",
         lambda aggregation, statistic: comparison,
     )
@@ -351,6 +388,28 @@ def test_analysis_run_persists_average_rank_artifacts(
         "mha.analysis_runs.RankComparisonPlotter.plot",
         fake_rank_comparison_plot,
     )
+    def fake_box_plot(value, output_dir, *, formats, dpi):
+        assert value == TRIAL_FITNESS
+        assert formats == ("svg", "png")
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        svg_path = output / "box_plot.svg"
+        svg_path.write_text("<svg/>", encoding="utf-8")
+        return {
+            "files": [{"path": str(svg_path), "format": "svg"}],
+            "summary": {
+                "algorithm_count": 2,
+                "problem_count": 1,
+                "group_count": 2,
+                "successful_trial_count": 4,
+                "file_count": 1,
+            },
+        }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.BoxPlotter.plot",
+        fake_box_plot,
+    )
     statistical_result = {
         "friedman": {"status": "available", "significant": True, "p_value": 0.04},
         "nemenyi": {"status": "available"},
@@ -391,7 +450,7 @@ def test_analysis_run_persists_average_rank_artifacts(
 
     manifest = result["manifest"]
     assert manifest["configuration"]["analyses"] == [
-        "convergence", "average_rank", "rank_comparison", "critical_difference"
+        "convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot"
     ]
     assert manifest["configuration"]["comparison_statistic"] == "mean_fitness"
     assert manifest["summary"]["average_rank"]["status"] == "available"
@@ -407,6 +466,12 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert manifest["artifacts"]["rank_comparison_data"] == "rank_comparison.json"
     assert manifest["artifacts"]["rank_comparison_plots"][0]["path"] == (
         "plots/rank_comparison.svg"
+    )
+    assert manifest["summary"]["box_plot"]["status"] == "available"
+    assert manifest["artifacts"]["trial_fitness_data"] == "trial_fitness.json"
+    assert manifest["artifacts"]["box_plot_data"] == "box_plot.json"
+    assert manifest["artifacts"]["box_plot_plots"][0]["path"] == (
+        "plots/box_plot.svg"
     )
     assert manifest["summary"]["critical_difference"]["status"] == "available"
     assert manifest["artifacts"]["statistical_analysis_data"] == (
@@ -424,6 +489,8 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert (run_dir / "statistical_prepared.json").is_file()
     assert (run_dir / "average_rank.json").is_file()
     assert (run_dir / "rank_comparison.json").is_file()
+    assert (run_dir / "trial_fitness.json").is_file()
+    assert (run_dir / "box_plot.json").is_file()
     assert (run_dir / "statistical_analysis.json").is_file()
     assert (run_dir / "critical_difference_diagram.json").is_file()
 
