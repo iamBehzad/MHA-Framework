@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from mha.statistical_plotting import AverageRankPlotter
+from mha.statistical_plotting import AverageRankPlotter, RankComparisonPlotter
 
 
 def make_prepared():
@@ -139,3 +139,65 @@ def test_critical_difference_plot_rejects_mismatched_algorithm_ranks(tmp_path):
 
     with pytest.raises(ValueError, match="do not match"):
         CriticalDifferencePlotter.plot(make_prepared(), cd_data, tmp_path)
+
+
+
+def test_rank_comparison_plot_exports_svg_and_png(tmp_path):
+    prepared = make_prepared()
+    prepared["problems"] = {
+        "p1": {"name": "Problem One", "objective": "Sphere", "dimension": 10},
+        "p2": {"name": "Problem Two", "objective": "Rastrigin", "dimension": 10},
+        "p3": {"name": "Problem Three", "objective": "Rosenbrock", "dimension": 10},
+    }
+
+    result = RankComparisonPlotter.plot(prepared, tmp_path)
+
+    assert result["summary"] == {
+        "algorithm_count": 3,
+        "complete_problem_count": 3,
+        "file_count": 2,
+    }
+    assert [item["algorithm_id"] for item in result["algorithm_order"]] == [
+        "algo_a", "algo_b", "algo_c"
+    ]
+    assert [item["label"] for item in result["problem_labels"]] == [
+        "Sphere (10D)", "Rastrigin (10D)", "Rosenbrock (10D)"
+    ]
+    assert result["rank_matrix"][0]["ranks"] == [1.0, 2.0, 1.0]
+    assert {item["format"] for item in result["files"]} == {"svg", "png"}
+    assert all(Path(item["path"]).is_file() for item in result["files"])
+    assert "does not establish statistical significance" in result["interpretation"]
+
+
+def test_rank_comparison_plot_preserves_average_ties(tmp_path):
+    prepared = make_prepared()
+    prepared["rank_matrix"] = [
+        [1.5, 1.5, 3.0],
+        [2.0, 1.0, 3.0],
+        [1.0, 2.0, 3.0],
+    ]
+
+    result = RankComparisonPlotter.plot(
+        prepared, tmp_path, formats=("svg",)
+    )
+
+    assert sorted(
+        value
+        for row in result["rank_matrix"]
+        for value in row["ranks"]
+    ) == sorted([1.5, 1.5, 3.0, 2.0, 1.0, 3.0, 1.0, 2.0, 3.0])
+
+
+@pytest.mark.parametrize("formats", ["svg", (), ("pdf",), ("svg", "SVG")])
+def test_rank_comparison_plot_validates_formats(tmp_path, formats):
+    with pytest.raises((TypeError, ValueError)):
+        RankComparisonPlotter.plot(make_prepared(), tmp_path, formats=formats)
+
+
+def test_rank_comparison_plot_rejects_one_algorithm(tmp_path):
+    prepared = make_prepared()
+    prepared["algorithm_ids"] = ["algo_a"]
+    prepared["rank_matrix"] = [[1.0], [1.0], [1.0]]
+
+    with pytest.raises(ValueError, match="At least two algorithms"):
+        RankComparisonPlotter.plot(prepared, tmp_path)
