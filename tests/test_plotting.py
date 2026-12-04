@@ -187,6 +187,47 @@ def test_log_scale_omits_only_invalid_standard_deviation_band(tmp_path):
     assert Path(result["files"][0]["path"]).is_file()
 
 
+def test_log_scale_annotates_omitted_standard_deviation_band(tmp_path):
+    first = make_record("ARDE", [2.0, 3.0])
+    first["summary"][0]["standard_deviation"] = 2.5
+    result = ConvergencePlotter.plot_campaign(
+        make_convergence([
+            first,
+            make_record("DE", [3.0, 4.0]),
+        ]),
+        tmp_path,
+        formats=("svg",),
+        y_scale="log",
+        show_std=True,
+    )
+
+    assert result["summary"]["file_count"] == 1
+    svg = Path(result["files"][0]["path"]).read_text(encoding="utf-8")
+    assert "Standard-deviation band omitted for ARDE" in svg
+    assert "mean" in svg
+    assert "std" in svg
+
+
+def test_log_scale_can_disable_standard_deviation_bands(tmp_path):
+    first = make_record("ARDE", [2.0, 3.0])
+    first["summary"][0]["standard_deviation"] = 2.5
+    result = ConvergencePlotter.plot_campaign(
+        make_convergence([
+            first,
+            make_record("DE", [3.0, 4.0]),
+        ]),
+        tmp_path,
+        formats=("svg",),
+        y_scale="log",
+        show_std=False,
+    )
+
+    assert result["summary"]["file_count"] == 1
+    assert result["warnings"] == []
+    svg = Path(result["files"][0]["path"]).read_text(encoding="utf-8")
+    assert "Standard-deviation band omitted" not in svg
+
+
 def test_rejects_unknown_y_scale(tmp_path):
     with pytest.raises(ValueError, match="y_scale"):
         ConvergencePlotter.plot_campaign(
