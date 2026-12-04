@@ -213,7 +213,7 @@ def test_export_writes_expected_sheets_and_values(tmp_path):
     assert workbook["Mean Comparison"]["D2"].value == 0.1
     assert workbook["Mean Friedman"]["F2"].value == 0.04
     assert workbook["Mean Nemenyi"]["D2"].value == 1.0
-    assert workbook["Mean CD Summary"]["B2"].value == 1.2
+    assert workbook["Mean CD Summary"]["B3"].value == 1.2
     assert workbook["Mean Win Tie Loss"]["C2"].value == 2
     assert workbook["Convergence Trials"]["F2"].value == 1.0
 
