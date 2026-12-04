@@ -426,6 +426,48 @@ def test_analysis_run_persists_average_rank_artifacts(
         "mha.analysis_runs.BoxPlotter.plot",
         fake_box_plot,
     )
+
+    def fake_violin_plot(value, output_dir, *, formats, dpi):
+        assert value == TRIAL_FITNESS
+        assert formats == ("svg", "png")
+        output = Path(output_dir)
+        assert output.as_posix().endswith("plots/violin_plot")
+        overview = output / "overview"
+        individual = output / "individual"
+        report = output / "report"
+        overview.mkdir(parents=True, exist_ok=True)
+        individual.mkdir(parents=True, exist_ok=True)
+        report.mkdir(parents=True, exist_ok=True)
+        svg_path = overview / "violin_plot.svg"
+        svg_path.write_text("<svg/>", encoding="utf-8")
+        individual_path = individual / "violin_plot_problem_001.svg"
+        individual_path.write_text("<svg/>", encoding="utf-8")
+        pdf_path = report / "violin_plot.pdf"
+        pdf_path.write_bytes(b"%PDF")
+        return {
+            "files": [{"path": str(svg_path), "format": "svg"}],
+            "individual_files": [
+                {"path": str(individual_path), "format": "svg", "problem_id": "p1"}
+            ],
+            "pdf_file": {"path": str(pdf_path), "format": "pdf", "page_count": 1},
+            "summary": {
+                "algorithm_count": 2,
+                "problem_count": 1,
+                "group_count": 2,
+                "successful_trial_count": 4,
+                "page_count": 1,
+                "page_file_count": 1,
+                "individual_plot_count": 1,
+                "pdf_page_count": 1,
+                "file_count": 3,
+                "degenerate_group_count": 0,
+            },
+        }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.ViolinPlotter.plot",
+        fake_violin_plot,
+    )
     statistical_result = {
         "friedman": {"status": "available", "significant": True, "p_value": 0.04},
         "nemenyi": {"status": "available"},
@@ -466,7 +508,7 @@ def test_analysis_run_persists_average_rank_artifacts(
 
     manifest = result["manifest"]
     assert manifest["configuration"]["analyses"] == [
-        "convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot"
+        "convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot"
     ]
     assert manifest["configuration"]["comparison_statistic"] == "mean_fitness"
     assert manifest["summary"]["average_rank"]["status"] == "available"
@@ -494,6 +536,18 @@ def test_analysis_run_persists_average_rank_artifacts(
     )
     assert manifest["artifacts"]["box_plot_pdf"]["path"] == "plots/box_plot/report/box_plot.pdf"
     assert manifest["configuration"]["box_plot"]["problems_per_page"] == 6
+    assert manifest["configuration"]["violin_plot"]["problems_per_page"] == 6
+    assert manifest["summary"]["violin_plot"]["status"] == "available"
+    assert manifest["artifacts"]["violin_plot_data"] == "violin_plot.json"
+    assert manifest["artifacts"]["violin_plot_plots"][0]["path"] == (
+        "plots/violin_plot/overview/violin_plot.svg"
+    )
+    assert manifest["artifacts"]["violin_plot_individual_plots"][0]["path"] == (
+        "plots/violin_plot/individual/violin_plot_problem_001.svg"
+    )
+    assert manifest["artifacts"]["violin_plot_pdf"]["path"] == (
+        "plots/violin_plot/report/violin_plot.pdf"
+    )
     assert manifest["summary"]["critical_difference"]["status"] == "available"
     assert manifest["artifacts"]["statistical_analysis_data"] == (
         "statistical_analysis.json"
@@ -512,6 +566,7 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert (run_dir / "rank_comparison.json").is_file()
     assert (run_dir / "trial_fitness.json").is_file()
     assert (run_dir / "box_plot.json").is_file()
+    assert (run_dir / "violin_plot.json").is_file()
     assert (run_dir / "statistical_analysis.json").is_file()
     assert (run_dir / "critical_difference_diagram.json").is_file()
 
