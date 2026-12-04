@@ -220,6 +220,7 @@ class ConvergencePlotter:
         destination.mkdir(parents=True, exist_ok=True)
 
         files: list[dict[str, Any]] = []
+        rendered_group_count = 0
         for group in groups:
             records = group["records"]
             common_max_fe = min(
@@ -283,6 +284,7 @@ class ConvergencePlotter:
                     f"convergence_{cls._slug(problem_name)}_{digest}"
                 )
 
+                rendered_group_count += 1
                 for output_format in output_formats:
                     path = destination / f"{stem}.{output_format}"
                     figure.savefig(
@@ -311,9 +313,7 @@ class ConvergencePlotter:
             "files": files,
             "skipped_groups": skipped,
             "summary": {
-                "plot_group_count": len({
-                    item["protocol_id"] for item in files
-                }),
+                "plot_group_count": rendered_group_count,
                 "file_count": len(files),
                 "skipped_group_count": len(skipped),
             },
