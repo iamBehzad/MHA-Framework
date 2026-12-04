@@ -144,11 +144,7 @@ def test_excludes_incomplete_experiments_and_non_successful_trials():
             "complete",
             [
                 make_trial(1, [(1, 4.0), (2, 3.0)]),
-                make_trial(
-                    2,
-                    [(1, 9.0)],
-                    status="failed",
-                ),
+                make_trial(2, [(1, 9.0)], status="failed"),
             ],
         ),
         make_experiment(
@@ -172,16 +168,8 @@ def test_keeps_maximization_fitness_in_original_orientation():
         make_experiment(
             "maximize",
             [
-                make_trial(
-                    1,
-                    [(1, 1.0), (2, 3.0)],
-                    minmax="max",
-                ),
-                make_trial(
-                    2,
-                    [(1, 2.0), (2, 4.0)],
-                    minmax="max",
-                ),
+                make_trial(1, [(1, 1.0), (2, 3.0)], minmax="max"),
+                make_trial(2, [(1, 2.0), (2, 4.0)], minmax="max"),
             ],
             minmax="max",
         )
@@ -203,24 +191,20 @@ def test_separates_algorithm_problem_groups():
         ),
         make_experiment(
             "algorithm_b",
-            [
-                make_trial(
-                    2,
-                    [(1, 6.0), (2, 3.0)],
-                    algorithm_name="AlgorithmB",
-                )
-            ],
+            [make_trial(
+                2,
+                [(1, 6.0), (2, 3.0)],
+                algorithm_name="AlgorithmB",
+            )],
             algorithm_name="AlgorithmB",
         ),
         make_experiment(
             "problem_other",
-            [
-                make_trial(
-                    3,
-                    [(1, 8.0), (2, 7.0)],
-                    problem_name="Rastrigin",
-                )
-            ],
+            [make_trial(
+                3,
+                [(1, 8.0), (2, 7.0)],
+                problem_name="Rastrigin",
+            )],
             problem_name="Rastrigin",
         ),
     ])
@@ -247,6 +231,51 @@ def test_rejects_malformed_convergence_curve_without_aborting_campaign():
     assert result["summary"]["included_trial_count"] == 1
     assert result["summary"]["excluded_record_count"] == 1
     assert result["records"][0]["trial_count"] == 1
+
+
+def test_rejects_convergence_curve_that_does_not_start_at_one():
+    campaign = make_campaign([
+        make_experiment(
+            "invalid_start",
+            [make_trial(1, [(2, 5.0), (3, 4.0)])],
+        )
+    ])
+
+    result = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert result["summary"]["included_trial_count"] == 0
+    assert result["summary"]["excluded_record_count"] == 1
+    assert result["records"] == []
+
+
+def test_rejects_protocol_mismatch_within_algorithm_problem_group():
+    first = make_experiment(
+        "protocol_a",
+        [make_trial(1, [(1, 5.0), (2, 4.0)])],
+    )
+    second = make_experiment(
+        "protocol_b",
+        [make_trial(2, [(1, 6.0), (2, 3.0)])],
+    )
+    first["metadata"]["budget"] = {
+        "type": "function_evaluations",
+        "max_fe": 100,
+        "termination_policy": "mealpy_native",
+    }
+    second["metadata"]["budget"] = {
+        "type": "function_evaluations",
+        "max_fe": 200,
+        "termination_policy": "mealpy_native",
+    }
+
+    result = ConvergenceAnalyzer.analyze_campaign(
+        make_campaign([first, second])
+    )
+
+    assert result["summary"]["group_count"] == 1
+    assert result["summary"]["included_trial_count"] == 1
+    assert result["summary"]["excluded_record_count"] == 1
+    assert "protocol mismatch" in result["exclusions"][0]["reason"]
 
 
 @pytest.mark.parametrize("campaign", [None, [], {}])
