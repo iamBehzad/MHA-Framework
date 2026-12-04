@@ -77,7 +77,7 @@ def test_violin_plot_exports_paginated_individual_and_pdf_files(tmp_path):
         "degenerate_group_count": 2,
     }
     assert [item["density_status"] for item in result["group_summaries"]] == [
-        "available", "degenerate", "available", "degenerate"
+        "available", "available", "degenerate", "degenerate"
     ]
     assert {item["format"] for item in result["files"]} == {"svg", "png"}
     assert len(result["individual_files"]) == 4
