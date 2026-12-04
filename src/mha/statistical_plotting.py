@@ -1517,6 +1517,7 @@ class PairwiseStatisticalComparisonPlotter:
         algorithm_ids: list[str],
         problem_ids: list[str],
         ranks: np.ndarray,
+        alpha: float,
     ) -> dict[str, Any]:
         """Render a descriptive matrix without inferential p-values."""
         metadata = prepared.get("algorithms", {})
@@ -1535,6 +1536,17 @@ class PairwiseStatisticalComparisonPlotter:
         wtl_items = win_tie_loss.get("comparisons")
         if not isinstance(wtl_items, dict):
             raise ValueError("Descriptive pairwise results must contain comparisons.")
+        if win_tie_loss.get("unit") != "problem":
+            raise ValueError("Descriptive win/tie/loss results must use problem as the unit.")
+        expected_pairs = {
+            f"{left}__vs__{right}"
+            for index, left in enumerate(algorithm_ids)
+            for right in algorithm_ids[index + 1:]
+        }
+        if set(wtl_items) != expected_pairs:
+            raise ValueError("Descriptive pairwise results do not match the prepared algorithm pairs.")
+        if win_tie_loss.get("comparison_count") != len(expected_pairs):
+            raise ValueError("Descriptive comparison_count does not match the prepared algorithms.")
 
         pair_data = {}
         for left_index, left_id in enumerate(algorithm_ids):
@@ -1713,7 +1725,7 @@ class PairwiseStatisticalComparisonPlotter:
                 "mode": "descriptive",
                 "inferential_status": "suppressed_low_problem_count",
                 "minimum_inferential_problem_count": cls._minimum_inferential_blocks(
-                    count, 0.05
+                    count, alpha
                 ),
             },
             "interpretation": (
@@ -1762,8 +1774,17 @@ class PairwiseStatisticalComparisonPlotter:
         win_tie_loss = statistical_analysis.get("pairwise_win_tie_loss")
         if not isinstance(win_tie_loss, dict) or win_tie_loss.get("status") != "available":
             raise ValueError("Available pairwise win/tie/loss results are required.")
+        alpha_for_floor = statistical_analysis.get("alpha", 0.05)
+        if (
+            isinstance(alpha_for_floor, bool)
+            or not isinstance(alpha_for_floor, Real)
+            or not math.isfinite(float(alpha_for_floor))
+            or not 0.0 < float(alpha_for_floor) < 1.0
+        ):
+            raise ValueError("Statistical-analysis alpha must be between 0 and 1.")
+        alpha_for_floor = float(alpha_for_floor)
         minimum_blocks = cls._minimum_inferential_blocks(
-            len(algorithm_ids), 0.05
+            len(algorithm_ids), alpha_for_floor
         )
         if len(problem_ids) < minimum_blocks:
             return cls._plot_descriptive(
@@ -1772,6 +1793,7 @@ class PairwiseStatisticalComparisonPlotter:
                 algorithm_ids=algorithm_ids,
                 problem_ids=problem_ids,
                 ranks=ranks,
+                alpha=alpha_for_floor,
             )
         wilcoxon = statistical_analysis.get("wilcoxon")
         win_tie_loss = statistical_analysis.get("pairwise_win_tie_loss")
