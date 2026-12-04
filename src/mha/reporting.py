@@ -51,11 +51,11 @@ class ConvergenceAnalyzer:
             if (
                 isinstance(fe, bool)
                 or not isinstance(fe, int)
-                or fe <= previous_fe
+                or fe != previous_fe + 1
             ):
                 raise ValueError(
-                    "Convergence FE values must be positive, "
-                    "strictly increasing integers."
+                    "Convergence FE values must be contiguous "
+                    "positive integers starting at FE=1."
                 )
 
             if (
