@@ -438,7 +438,7 @@ class ExcelExporter:
                 for item in group
             }
             metrics = (
-                ("Best", "minimum_fitness" if direction == "min" else "maximum_fitness"),
+                ("Best", "best_fitness"),
                 ("Mean", "mean_fitness"),
                 ("Std", "standard_deviation_fitness"),
             )
