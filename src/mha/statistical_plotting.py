@@ -2122,6 +2122,9 @@ class PairwiseStatisticalComparisonPlotter:
                 "pairwise_comparison_count": len(normalized),
                 "mode": "inferential",
                 "effect_size": "paired_rank_biserial",
+                "minimum_inferential_problem_count": cls._minimum_inferential_blocks(
+                    len(ordered_ids), alpha
+                ),
                 "holm_significant_pair_count": sum(
                     item["significant_holm"] for item in normalized.values()
                 ),
