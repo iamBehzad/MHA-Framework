@@ -1,0 +1,354 @@
+"""Algorithm-independent recording of optimization diagnostics.
+
+The recorder is deliberately passive: it never evaluates an objective function,
+draws random numbers, or changes optimizer state. Adapters are responsible for
+supplying trustworthy, stable agent identifiers when trajectory recording is
+requested.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from math import isfinite
+from numbers import Integral, Real
+from typing import Any, Iterable, Mapping, Sequence
+
+
+@dataclass(frozen=True)
+class DiagnosticConfig:
+    """Controls which diagnostic streams are collected and their limits.
+
+    Sampling is deterministic systematic sampling: every Nth event is retained.
+    A record limit is an additional hard cap; once reached, later records are
+    dropped and the output explicitly reports truncation.
+    """
+
+    search_history: bool = True
+    population_fitness: bool = True
+    agent_trajectory: bool = False
+    search_history_every: int = 1
+    population_snapshot_every: int = 1
+    max_search_history_records: int | None = 10_000
+    max_population_snapshots: int | None = 2_000
+
+    def __post_init__(self) -> None:
+        for name in (
+            "search_history",
+            "population_fitness",
+            "agent_trajectory",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a bool.")
+
+        for name in ("search_history_every", "population_snapshot_every"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+                raise ValueError(f"{name} must be a positive integer.")
+
+        for name in ("max_search_history_records", "max_population_snapshots"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, Integral) or value < 1
+            ):
+                raise ValueError(f"{name} must be a positive integer or None.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class AgentSnapshot:
+    """One agent state supplied by an algorithm-specific adapter."""
+
+    agent_id: str
+    position: Sequence[float]
+    fitness: float
+
+
+class DiagnosticRecorder:
+    """Collect bounded, reproducible diagnostics for one optimization trial.
+
+    Search history is indexed by objective-function evaluation (FE).
+    Population summaries are indexed by optimizer iteration. Agent trajectories
+    are available only when every recorded snapshot supplies unique stable IDs.
+    The recorder trusts the adapter's identity contract; it does not infer
+    identity from population ordering or geometric proximity.
+    """
+
+    SCHEMA_VERSION = "1.0"
+    _VALID_STATUSES = {"success", "failed"}
+
+    def __init__(
+        self,
+        config: DiagnosticConfig | None = None,
+        *,
+        dimension: int,
+        minmax: str = "min",
+    ) -> None:
+        if config is None:
+            config = DiagnosticConfig()
+        if not isinstance(config, DiagnosticConfig):
+            raise TypeError("config must be a DiagnosticConfig or None.")
+        if isinstance(dimension, bool) or not isinstance(dimension, Integral) or dimension < 1:
+            raise ValueError("dimension must be a positive integer.")
+        if minmax not in {"min", "max"}:
+            raise ValueError("minmax must be either 'min' or 'max'.")
+
+        self.config = config
+        self.dimension = int(dimension)
+        self.minmax = minmax
+
+        self._search_history: list[dict[str, Any]] = []
+        self._population_fitness: list[dict[str, Any]] = []
+        self._agent_trajectory: list[dict[str, Any]] = []
+        self._evaluation_events_seen = 0
+        self._population_events_seen = 0
+        self._last_fe = 0
+        self._last_iteration = 0
+        self._search_truncated = False
+        self._population_truncated = False
+        self._trajectory_unavailable_reason: str | None = None
+        self._seen_agent_ids: set[str] = set()
+
+    @staticmethod
+    def _finite_number(value: Any, field: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise TypeError(f"{field} must be a real numeric value.")
+        result = float(value)
+        if not isfinite(result):
+            raise ValueError(f"{field} must be finite.")
+        return result
+
+    def _position(self, position: Sequence[float]) -> list[float]:
+        if isinstance(position, (str, bytes)):
+            raise TypeError("position must be a numeric sequence.")
+        try:
+            values = list(position)
+        except TypeError as exc:
+            raise TypeError("position must be a numeric sequence.") from exc
+        if len(values) != self.dimension:
+            raise ValueError(
+                f"position must contain exactly {self.dimension} values."
+            )
+        return [
+            self._finite_number(value, f"position[{index}]")
+            for index, value in enumerate(values)
+        ]
+
+    def record_evaluation(
+        self,
+        *,
+        fe: int,
+        position: Sequence[float],
+        fitness: Real | None,
+        status: str = "success",
+    ) -> None:
+        """Record one objective evaluation, including failed evaluations."""
+        if isinstance(fe, bool) or not isinstance(fe, Integral) or fe < 1:
+            raise ValueError("fe must be a positive integer.")
+        if fe <= self._last_fe:
+            raise ValueError("fe values must be strictly increasing.")
+        if status not in self._VALID_STATUSES:
+            raise ValueError("status must be 'success' or 'failed'.")
+        if status == "success" and fitness is None:
+            raise ValueError("successful evaluations require a fitness value.")
+        if status == "failed" and fitness is not None:
+            raise ValueError("failed evaluations must use fitness=None.")
+
+        normalized_position = self._position(position)
+        normalized_fitness = (
+            self._finite_number(fitness, "fitness") if fitness is not None else None
+        )
+
+        self._last_fe = int(fe)
+        self._evaluation_events_seen += 1
+        if not self.config.search_history:
+            return
+
+        if self._evaluation_events_seen % self.config.search_history_every:
+            return
+        limit = self.config.max_search_history_records
+        if limit is not None and len(self._search_history) >= limit:
+            self._search_truncated = True
+            return
+
+        self._search_history.append(
+            {
+                "fe": int(fe),
+                "position": normalized_position,
+                "fitness": normalized_fitness,
+                "status": status,
+            }
+        )
+
+    @staticmethod
+    def _agent_fields(agent: AgentSnapshot | Mapping[str, Any]) -> tuple[Any, Any, Any]:
+        if isinstance(agent, AgentSnapshot):
+            return agent.agent_id, agent.position, agent.fitness
+        if isinstance(agent, Mapping):
+            missing = {"agent_id", "position", "fitness"} - set(agent)
+            if missing:
+                raise ValueError(f"agent is missing required fields: {sorted(missing)}")
+            return agent["agent_id"], agent["position"], agent["fitness"]
+        raise TypeError("agents must contain AgentSnapshot or mapping values.")
+
+    def record_population(
+        self,
+        *,
+        iteration: int,
+        agents: Iterable[AgentSnapshot | Mapping[str, Any]],
+    ) -> None:
+        """Record population fitness summary and, when valid, agent states."""
+        if (
+            isinstance(iteration, bool)
+            or not isinstance(iteration, Integral)
+            or iteration < 1
+        ):
+            raise ValueError("iteration must be a positive integer.")
+        if iteration <= self._last_iteration:
+            raise ValueError("iteration values must be strictly increasing.")
+
+        materialized = list(agents)
+        if not materialized:
+            raise ValueError("agents must not be empty.")
+
+        parsed: list[dict[str, Any]] = []
+        ids: list[str] = []
+        fitness_values: list[float] = []
+        identity_error: str | None = None
+
+        for index, agent in enumerate(materialized):
+            agent_id, position, fitness = self._agent_fields(agent)
+            normalized_fitness = self._finite_number(fitness, f"agents[{index}].fitness")
+            normalized_position = self._position(position)
+            fitness_values.append(normalized_fitness)
+
+            if isinstance(agent_id, bool) or not isinstance(agent_id, (str, Integral)):
+                identity_error = "Agent IDs must be non-empty strings or integers."
+            else:
+                normalized_id = str(agent_id)
+                if not normalized_id:
+                    identity_error = "Agent IDs must not be empty."
+                ids.append(normalized_id)
+
+            parsed.append(
+                {
+                    "agent_id": str(agent_id) if agent_id is not None else None,
+                    "position": normalized_position,
+                    "fitness": normalized_fitness,
+                }
+            )
+
+        if len(ids) != len(materialized) or len(set(ids)) != len(ids):
+            identity_error = identity_error or "Agent IDs must be present and unique per snapshot."
+
+        self._last_iteration = int(iteration)
+        self._population_events_seen += 1
+        if identity_error and self._trajectory_unavailable_reason is None:
+            self._trajectory_unavailable_reason = identity_error
+
+        if not (
+            self.config.population_fitness or self.config.agent_trajectory
+        ):
+            return
+        if self._population_events_seen % self.config.population_snapshot_every:
+            return
+
+        limit = self.config.max_population_snapshots
+        has_capacity = limit is None or (
+            len(self._population_fitness if self.config.population_fitness else self._agent_trajectory)
+            < limit
+        )
+        if not has_capacity:
+            self._population_truncated = True
+            return
+
+        if self.config.population_fitness:
+            count = len(fitness_values)
+            mean = sum(fitness_values) / count
+            variance = sum((value - mean) ** 2 for value in fitness_values) / count
+            self._population_fitness.append(
+                {
+                    "iteration": int(iteration),
+                    "count": count,
+                    "mean": mean,
+                    "std": variance**0.5,
+                    "minimum": min(fitness_values),
+                    "maximum": max(fitness_values),
+                }
+            )
+
+        if self.config.agent_trajectory:
+            if identity_error:
+                return
+            if self._trajectory_unavailable_reason is not None:
+                return
+            self._agent_trajectory.append(
+                {
+                    "iteration": int(iteration),
+                    "agents": parsed,
+                }
+            )
+            self._seen_agent_ids.update(ids)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a detached, JSON-serializable diagnostics payload."""
+        trajectory_available = (
+            self.config.agent_trajectory
+            and self._trajectory_unavailable_reason is None
+            and bool(self._agent_trajectory)
+        )
+        return {
+            "optimization_diagnostics": {
+                "schema_version": self.SCHEMA_VERSION,
+                "requested": {
+                    "search_history": self.config.search_history,
+                    "population_fitness": self.config.population_fitness,
+                    "agent_trajectory": self.config.agent_trajectory,
+                },
+                "available": {
+                    "search_history": self.config.search_history
+                    and bool(self._search_history),
+                    "population_fitness": self.config.population_fitness
+                    and bool(self._population_fitness),
+                    "agent_trajectory": trajectory_available,
+                },
+                "search_history": [dict(item) for item in self._search_history],
+                "population_fitness": [
+                    dict(item) for item in self._population_fitness
+                ],
+                "agent_trajectory": [
+                    {
+                        "iteration": item["iteration"],
+                        "agents": [dict(agent) for agent in item["agents"]],
+                    }
+                    for item in self._agent_trajectory
+                ],
+                "metadata": {
+                    "counts": {
+                        "evaluation_events_seen": self._evaluation_events_seen,
+                        "search_history_records_stored": len(self._search_history),
+                        "population_events_seen": self._population_events_seen,
+                        "population_fitness_records_stored": len(
+                            self._population_fitness
+                        ),
+                        "agent_trajectory_snapshots_stored": len(
+                            self._agent_trajectory
+                        ),
+                        "distinct_agent_ids_seen": len(self._seen_agent_ids),
+                    },
+                    "sampling": {
+                        "search_history_every": self.config.search_history_every,
+                        "population_snapshot_every": self.config.population_snapshot_every,
+                        "strategy": "deterministic_every_nth_event",
+                    },
+                    "truncated": {
+                        "search_history": self._search_truncated,
+                        "population": self._population_truncated,
+                    },
+                    "unavailable_reasons": {
+                        "agent_trajectory": self._trajectory_unavailable_reason
+                    } if self._trajectory_unavailable_reason else {},
+                },
+            }
+        }
