@@ -760,8 +760,9 @@ class BoxPlotter:
 
         figure.suptitle(
             "Final Fitness Distribution Across Trials\n"
-            f"{len(problem_ids)} benchmark problems · {total_trials} successful Trials",
-            fontsize=14,
+            f"{len(problem_ids)} benchmark problems · {total_trials} successful Trials\n"
+            "Box: IQR · center: median · diamond: mean · whiskers: 1.5×IQR · dots: outliers",
+            fontsize=12,
         )
 
         destination = Path(output_dir)
