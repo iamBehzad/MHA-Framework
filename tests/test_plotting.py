@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -71,15 +72,10 @@ def test_creates_svg_and_png_comparison_for_compatible_algorithms(tmp_path):
     assert result["summary"]["file_count"] == 2
     assert result["summary"]["skipped_group_count"] == 0
     assert {item["format"] for item in result["files"]} == {"svg", "png"}
-    assert all((tmp_path / f"convergence_Sphere_{suffix}.{fmt}").exists()
-               for suffix in {item["path"].split("_")[-1].split(".")[0]
-                              for item in result["files"]}
-               for fmt in ("svg", "png")) is False or len(list(tmp_path.iterdir())) == 2
-
     # Both algorithms are restricted to the common FE range.
     assert {item["common_max_fe"] for item in result["files"]} == {3}
-    assert all((tmp_path / item["path"].split("/")[-1]).stat().st_size > 0
-               for item in result["files"])
+    assert all(Path(item["path"]).is_file() for item in result["files"])
+    assert all(Path(item["path"]).stat().st_size > 0 for item in result["files"])
 
 
 def test_does_not_compare_algorithms_with_different_protocols(tmp_path):
