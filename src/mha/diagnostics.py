@@ -109,6 +109,8 @@ class DiagnosticRecorder:
         self._population_truncated = False
         self._trajectory_unavailable_reason: str | None = None
         self._seen_agent_ids: set[str] = set()
+        self._active_agent_ids: set[str] = set()
+        self._retired_agent_ids: set[str] = set()
 
     @staticmethod
     def _finite_number(value: Any, field: str) -> float:
@@ -294,6 +296,9 @@ class DiagnosticRecorder:
                     "agents": parsed,
                 }
             )
+            current_ids = set(ids)
+            self._retired_agent_ids.update(self._active_agent_ids - current_ids)
+            self._active_agent_ids = current_ids
             self._seen_agent_ids.update(ids)
 
     def to_dict(self) -> dict[str, Any]:
