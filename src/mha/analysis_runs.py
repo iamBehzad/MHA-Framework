@@ -150,8 +150,11 @@ class AnalysisRunRunner:
             "status": "running",
             "configuration": {
                 "analyses": (
-                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison", "runtime_comparison"]
-                    if include_average_rank else ["convergence"]
+                    (
+                        ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison", "runtime_comparison"]
+                        if include_average_rank else ["convergence"]
+                    )
+                    + (["diagnostic_plots"] if include_diagnostic_plots else [])
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
                 "include_diagnostic_plots": include_diagnostic_plots,
@@ -235,6 +238,11 @@ class AnalysisRunRunner:
                     ),
                     "diagnostic_plots": diagnostic_plotting,
                 })
+                manifest["artifacts"]["diagnostic_plots"]["output_dir"] = (
+                    self._relative(
+                        diagnostic_plotting["output_dir"], run_dir
+                    )
+                )
                 # Store relative paths in the manifest, while the standalone
                 # diagnostic_plotting.json retains its full local paths.
                 for trial_output in manifest["artifacts"]["diagnostic_plots"].get(
