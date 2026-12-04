@@ -712,3 +712,88 @@ def test_epoch_mismatch_rejects_later_experiment():
     # Therefore both are retained as separate groups.
     assert result["summary"]["accepted_experiments"] == 2
     assert result["summary"]["group_count"] == 2
+
+
+def test_aggregation_calculates_sample_standard_deviation_and_linear_iqr():
+    campaign = make_campaign([
+        make_experiment(
+            "exp_statistics",
+            [
+                make_trial(1, fitness=1.0),
+                make_trial(2, fitness=2.0),
+                make_trial(3, fitness=4.0),
+                make_trial(4, fitness=8.0),
+            ],
+        )
+    ])
+
+    record = ResultAggregator.aggregate_campaign(campaign)["records"][0]
+
+    assert record["standard_deviation_fitness"] == pytest.approx(
+        3.095695936834452
+    )
+    assert record["iqr_fitness"] == pytest.approx(3.25)
+    assert record["minimum_fitness"] == pytest.approx(1.0)
+    assert record["maximum_fitness"] == pytest.approx(8.0)
+    assert record["best_fitness"] == pytest.approx(1.0)
+    assert record["worst_fitness"] == pytest.approx(8.0)
+
+
+def test_maximization_keeps_raw_minimum_and_maximum_separate_from_best_worst():
+    campaign = make_campaign([
+        make_experiment(
+            "exp_maximum",
+            [
+                make_trial(1, fitness=0.2),
+                make_trial(2, fitness=0.8),
+                make_trial(3, fitness=0.5),
+            ],
+            make_metadata(minmax="max", seeds=[1, 2, 3]),
+        )
+    ])
+
+    record = ResultAggregator.aggregate_campaign(campaign)["records"][0]
+
+    assert record["minimum_fitness"] == pytest.approx(0.2)
+    assert record["maximum_fitness"] == pytest.approx(0.8)
+    assert record["best_fitness"] == pytest.approx(0.8)
+    assert record["worst_fitness"] == pytest.approx(0.2)
+
+
+def test_single_successful_trial_has_undefined_sample_std_and_zero_iqr():
+    campaign = make_campaign([
+        make_experiment(
+            "exp_single",
+            [make_trial(1, fitness=7.5)],
+        )
+    ])
+
+    record = ResultAggregator.aggregate_campaign(campaign)["records"][0]
+
+    assert record["standard_deviation_fitness"] is None
+    assert record["iqr_fitness"] == pytest.approx(0.0)
+    assert record["minimum_fitness"] == pytest.approx(7.5)
+    assert record["maximum_fitness"] == pytest.approx(7.5)
+
+
+def test_no_successful_trials_have_no_fitness_statistics():
+    campaign = make_campaign([
+        make_experiment(
+            "exp_no_success",
+            [
+                make_trial(1, "failed", 10.0),
+                make_trial(2, "cancelled", 20.0),
+            ],
+        )
+    ])
+
+    record = ResultAggregator.aggregate_campaign(campaign)["records"][0]
+
+    assert record["mean_fitness"] is None
+    assert record["standard_deviation_fitness"] is None
+    assert record["median_fitness"] is None
+    assert record["minimum_fitness"] is None
+    assert record["maximum_fitness"] is None
+    assert record["iqr_fitness"] is None
+    assert record["best_fitness"] is None
+    assert record["worst_fitness"] is None
