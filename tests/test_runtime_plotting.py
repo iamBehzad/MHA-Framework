@@ -225,3 +225,55 @@ def test_requires_two_algorithms_in_campaign_panel_not_globally(tmp_path):
     assert result["summary"]["panel_count"] == 1
     assert result["summary"]["skipped_panel_count"] == 1
     assert result["summary"]["included_trial_count"] == 6
+
+
+def test_plot_suite_creates_standalone_grouped_overall_and_algorithm_charts(tmp_path):
+    data = make_runtime_data([
+        make_record("a", "Algorithm A", problem_id="p1", problem_name="F1",
+                    values=(1.0, 2.0, 3.0)),
+        make_record("b", "Algorithm B", problem_id="p1", problem_name="F1",
+                    values=(2.0, 3.0, 4.0)),
+        make_record("a", "Algorithm A", problem_id="p2", problem_name="F2",
+                    values=(3.0, 4.0, 5.0)),
+        make_record("b", "Algorithm B", problem_id="p2", problem_name="F2",
+                    values=(4.0, 5.0, 6.0)),
+    ])
+
+    result = RuntimeComparisonPlotter.plot_suite(
+        data, tmp_path / "runtime", formats=("svg",), dpi=100
+    )
+
+    summary = result["summary"]
+    assert summary["by_benchmark_chart_count"] == 2
+    assert summary["grouped_benchmark_chart_count"] == 1
+    assert summary["overall_mean_chart_count"] == 1
+    assert summary["by_algorithm_chart_count"] == 2
+    assert summary["chart_count"] == 6
+    assert summary["file_count"] == 6
+    assert all(Path(item["path"]).is_file() for item in result["files"])
+
+    means = {
+        item["algorithm_id"]: item["equal_weight_mean_runtime_seconds"]
+        for item in result["aggregate_summaries"]
+    }
+    assert means["a"] == pytest.approx(3.0)
+    assert means["b"] == pytest.approx(4.0)
+
+
+def test_plot_suite_does_not_pool_different_protocols_or_execution_modes(tmp_path):
+    data = make_runtime_data([
+        make_record("a", "Algorithm A", problem_id="p1", protocol_id="p1"),
+        make_record("b", "Algorithm B", problem_id="p1", protocol_id="p1"),
+        make_record("a", "Algorithm A", problem_id="p2", protocol_id="p2"),
+        make_record("b", "Algorithm B", problem_id="p2", protocol_id="p2"),
+    ])
+
+    result = RuntimeComparisonPlotter.plot_suite(
+        data, tmp_path / "runtime", formats=("svg",)
+    )
+
+    assert result["summary"]["grouped_benchmark_chart_count"] == 2
+    assert result["summary"]["overall_mean_chart_count"] == 2
+    assert {
+        item["protocol_id"] for item in result["aggregate_summaries"]
+    } == {"p1", "p2"}
