@@ -366,6 +366,7 @@ def test_box_plot_validates_problems_per_page(tmp_path, problems_per_page):
 def test_box_plot_shortens_long_problem_ids_in_individual_filenames(tmp_path):
     data = make_trial_fitness_data()
     long_problem_id = "benchmark_" + "serialized_metadata_" * 30
+    data["records"] = data["records"][:2]
     for record in data["records"]:
         record["problem_id"] = long_problem_id
         record["problem"] = {
