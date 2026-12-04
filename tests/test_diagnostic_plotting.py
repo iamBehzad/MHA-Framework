@@ -183,6 +183,36 @@ def test_plot_trial_creates_available_trial_diagnostics(tmp_path):
     assert len(list(tmp_path.glob("*.png"))) == 2
 
 
+def test_plot_trial_preserves_seed_in_long_problem_filenames(tmp_path):
+    first_trial = make_trial()
+    second_trial = make_trial()
+    first_trial["identity"]["seed"] = 11
+    second_trial["identity"]["seed"] = 22
+    long_problem_name = "F202017_Composition_Function_1_10D"
+    first_trial["configuration"]["problem_name"] = long_problem_name
+    second_trial["configuration"]["problem_name"] = long_problem_name
+
+    first_result = DiagnosticPlotter.plot_trial(first_trial, tmp_path)
+    second_result = DiagnosticPlotter.plot_trial(second_trial, tmp_path)
+
+    assert first_result["summary"]["file_count"] == 4
+    assert second_result["summary"]["file_count"] == 4
+
+    population_svg_files = sorted(
+        tmp_path.glob("average_population_fitness_*.svg")
+    )
+    population_png_files = sorted(
+        tmp_path.glob("average_population_fitness_*.png")
+    )
+
+    assert len(population_svg_files) == 2
+    assert len(population_png_files) == 2
+    assert any("seed_11" in path.stem for path in population_svg_files)
+    assert any("seed_22" in path.stem for path in population_svg_files)
+    assert len({path.stem for path in population_svg_files}) == 2
+    assert all(len(path.stem) <= 72 for path in population_svg_files)
+
+
 def test_plot_trial_reports_unavailable_diagnostic_streams(tmp_path):
     trial = make_trial()
     trial["diagnostics"]["optimization_diagnostics"]["available"] = {

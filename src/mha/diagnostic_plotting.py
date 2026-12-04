@@ -473,13 +473,16 @@ class DiagnosticPlotter:
         configuration = trial.get("configuration", {})
         identity = identity if isinstance(identity, Mapping) else {}
         configuration = configuration if isinstance(configuration, Mapping) else {}
+        # Keep the unique trial identity near the beginning of the filename.
+        # Long problem names are truncated by _slug; placing the seed first
+        # prevents different trials from colliding after truncation.
         name = cls._slug(
             "_".join(
                 str(value)
                 for value in (
+                    f"seed_{identity.get('seed', 'unknown')}",
                     configuration.get("algorithm_name", "algorithm"),
                     configuration.get("problem_name", "problem"),
-                    f"seed_{identity.get('seed', 'unknown')}",
                 )
             )
         )
