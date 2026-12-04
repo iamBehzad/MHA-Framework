@@ -864,8 +864,8 @@ class ExcelExporter:
             cls._pairwise_wilcoxon_rows(campaign),
         )
         cls._write_sheet(
-            workbook, "Average Ranks",
-            ["Algorithm", "Average Rank", "Rank"],
+            workbook, "Friedman Ranks",
+            ["Algorithm", "Friedman Average Rank", "Friedman Rank"],
             cls._average_rank_rows(mean_statistics, mean_comparison),
         )
         cls._write_sheet(
