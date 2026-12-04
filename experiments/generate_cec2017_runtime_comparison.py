@@ -4,7 +4,7 @@ from mha.analysis_runs import AnalysisRunRunner
 
 
 CAMPAIGN_ID = "cec2017_four_algorithms_main_20261204"
-RUN_ID = "cec2017_runtime_comparison_20261204"
+RUN_ID = "cec2017_runtime_comparison_v2_20261204"
 
 
 def main() -> None:
