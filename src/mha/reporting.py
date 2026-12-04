@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 
+from mha.aggregation import ResultAggregator
+
 
 class ConvergenceAnalyzer:
     """Analyze FE-based convergence curves from an audited campaign.
@@ -112,22 +114,6 @@ class ConvergenceAnalyzer:
 
             experiment_id = experiment.get("experiment_id")
 
-            audit = experiment.get("audit")
-            if not isinstance(audit, dict) or audit.get("is_complete") is not True:
-                exclusions.append({
-                    "experiment_id": experiment_id,
-                    "reason": "Experiment audit is not complete.",
-                })
-                continue
-
-            load_errors = experiment.get("load_errors", [])
-            if not isinstance(load_errors, list) or load_errors:
-                exclusions.append({
-                    "experiment_id": experiment_id,
-                    "reason": "Experiment contains loading errors.",
-                })
-                continue
-
             metadata = experiment.get("metadata")
             if not isinstance(metadata, dict):
                 exclusions.append({
@@ -136,81 +122,26 @@ class ConvergenceAnalyzer:
                 })
                 continue
 
-            algorithm = metadata.get("algorithm")
-            problem = metadata.get("problem")
-            if not isinstance(algorithm, dict) or not isinstance(problem, dict):
-                exclusions.append({
-                    "experiment_id": experiment_id,
-                    "reason": "Algorithm or problem metadata is invalid.",
-                })
-                continue
-
-            required_algorithm = {
-                key: algorithm.get(key)
-                for key in (
-                    "name", "module", "class", "package",
-                    "parameters", "source",
-                )
-            }
-            required_problem = {
-                key: problem.get(key)
-                for key in (
-                    "name", "category", "objective", "minmax",
-                    "dimension", "bounds", "metadata",
-                )
-            }
-
-            if (
-                not isinstance(required_algorithm["name"], str)
-                or not required_algorithm["name"].strip()
-                or not isinstance(required_problem["name"], str)
-                or not required_problem["name"].strip()
-                or required_problem["minmax"] not in ("min", "max")
-            ):
-                exclusions.append({
-                    "experiment_id": experiment_id,
-                    "reason": "Algorithm or problem identity is incomplete.",
-                })
-                continue
-
             try:
+                required_algorithm = ResultAggregator._algorithm_configuration(
+                    metadata
+                )
+                required_problem = ResultAggregator._problem_configuration(
+                    metadata
+                )
+                protocol = ResultAggregator._experiment_protocol(metadata)
+
                 algorithm_id = cls._canonical_id(required_algorithm)
                 problem_id = cls._canonical_id(required_problem)
-            except (TypeError, ValueError):
-                exclusions.append({
-                    "experiment_id": experiment_id,
-                    "reason": "Algorithm or problem metadata is not JSON-compatible.",
-                })
-                continue
-
-            budget = metadata.get("budget")
-            budget = budget if isinstance(budget, dict) else {}
-            reproducibility = metadata.get("reproducibility")
-            reproducibility = (
-                reproducibility if isinstance(reproducibility, dict) else {}
-            )
-            epoch_limit = required_algorithm["parameters"]
-            epoch_limit = (
-                epoch_limit.get("epoch")
-                if isinstance(epoch_limit, dict)
-                else None
-            )
-            protocol = {
-                "budget": {
-                    "type": budget.get("type"),
-                    "max_fe": budget.get("max_fe"),
-                    "termination_policy": budget.get("termination_policy"),
-                },
-                "reproducibility": reproducibility,
-                "epoch_limit": epoch_limit,
-            }
-
-            try:
                 protocol_id = cls._canonical_id(protocol)
+
             except (TypeError, ValueError):
                 exclusions.append({
                     "experiment_id": experiment_id,
-                    "reason": "Experiment protocol is not JSON-compatible.",
+                    "reason": (
+                        "Algorithm, problem, or experiment protocol "
+                        "metadata is invalid."
+                    ),
                 })
                 continue
 
