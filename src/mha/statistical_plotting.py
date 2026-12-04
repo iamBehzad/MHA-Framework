@@ -1482,3 +1482,318 @@ class ViolinPlotter(BoxPlotter):
                 "establish statistical significance."
             ),
         }
+
+
+class PairwiseStatisticalComparisonPlotter:
+    """Render Holm-adjusted Wilcoxon and descriptive W/T/L in one matrix."""
+
+    SUPPORTED_FORMATS = frozenset({"png", "svg"})
+    PALETTE = (
+        "#4C78A8", "#F58518", "#54A24B", "#E45756",
+        "#72B7B2", "#B279A2", "#FF9DA6", "#9D755D",
+        "#BAB0AC", "#EECA3B",
+    )
+
+    @classmethod
+    def plot(
+        cls,
+        prepared: dict[str, Any],
+        statistical_analysis: dict[str, Any],
+        output_dir: str | Path,
+        *,
+        formats: Iterable[str] = ("svg", "png"),
+        dpi: int = 300,
+    ) -> dict[str, Any]:
+        if isinstance(formats, str):
+            raise TypeError("formats must be an iterable of format names.")
+        try:
+            output_formats = tuple(formats)
+        except TypeError as exc:
+            raise TypeError("formats must be an iterable of format names.") from exc
+        if not output_formats or any(
+            not isinstance(item, str) or item.lower() not in cls.SUPPORTED_FORMATS
+            for item in output_formats
+        ):
+            raise ValueError("formats must contain only 'svg' and/or 'png'.")
+        output_formats = tuple(item.lower() for item in output_formats)
+        if len(set(output_formats)) != len(output_formats):
+            raise ValueError("formats must not contain duplicates.")
+        if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi < 1:
+            raise ValueError("dpi must be a positive integer.")
+        if not isinstance(statistical_analysis, dict):
+            raise ValueError("statistical_analysis must be a dictionary.")
+
+        algorithm_ids, problem_ids, ranks = StatisticalAnalyzer._validate_prepared(
+            prepared,
+            require_two_algorithms=True,
+            require_one_problem=True,
+        )
+        wilcoxon = statistical_analysis.get("wilcoxon")
+        win_tie_loss = statistical_analysis.get("pairwise_win_tie_loss")
+        if not isinstance(wilcoxon, dict) or wilcoxon.get("status") != "available":
+            reason = (
+                wilcoxon.get("reason", "Wilcoxon pairwise results are unavailable.")
+                if isinstance(wilcoxon, dict)
+                else "Wilcoxon pairwise results are missing."
+            )
+            raise ValueError(reason)
+        if not isinstance(win_tie_loss, dict) or win_tie_loss.get("status") != "available":
+            raise ValueError("Available pairwise win/tie/loss results are required.")
+        if wilcoxon.get("comparison_count") != len(algorithm_ids) * (len(algorithm_ids) - 1) // 2:
+            raise ValueError("Wilcoxon comparison_count does not match the prepared algorithms.")
+        if win_tie_loss.get("unit") != "problem":
+            raise ValueError("Win/tie/loss results must use problem as the statistical unit.")
+        if win_tie_loss.get("comparison_count") != wilcoxon.get("comparison_count"):
+            raise ValueError("Wilcoxon and win/tie/loss comparison counts do not match.")
+
+        alpha = wilcoxon.get("alpha")
+        if (
+            isinstance(alpha, bool) or not isinstance(alpha, Real)
+            or not math.isfinite(float(alpha)) or not 0.0 < float(alpha) < 1.0
+        ):
+            raise ValueError("Wilcoxon alpha must be a finite number between 0 and 1.")
+        alpha = float(alpha)
+
+        p_comparisons = wilcoxon.get("comparisons")
+        wtl_comparisons = win_tie_loss.get("comparisons")
+        if not isinstance(p_comparisons, dict) or not isinstance(wtl_comparisons, dict):
+            raise ValueError("Pairwise comparison results must be dictionaries.")
+
+        expected_pair_ids = {
+            f"{left}__vs__{right}"
+            for index, left in enumerate(algorithm_ids)
+            for right in algorithm_ids[index + 1:]
+        }
+        if set(p_comparisons) != expected_pair_ids or set(wtl_comparisons) != expected_pair_ids:
+            raise ValueError("Pairwise results do not match the prepared algorithm pairs.")
+
+        normalized = {}
+        for pair_id in sorted(expected_pair_ids):
+            p_item = p_comparisons[pair_id]
+            w_item = wtl_comparisons[pair_id]
+            if not isinstance(p_item, dict) or not isinstance(w_item, dict):
+                raise ValueError(f"Invalid pairwise result for {pair_id!r}.")
+            algorithm_a = p_item.get("algorithm_a")
+            algorithm_b = p_item.get("algorithm_b")
+            if (
+                algorithm_a not in algorithm_ids or algorithm_b not in algorithm_ids
+                or algorithm_a == algorithm_b
+                or w_item.get("algorithm_a") != algorithm_a
+                or w_item.get("algorithm_b") != algorithm_b
+            ):
+                raise ValueError(f"Algorithm provenance mismatch for {pair_id!r}.")
+
+            adjusted_p = p_item.get("holm_adjusted_p_value")
+            if (
+                isinstance(adjusted_p, bool) or not isinstance(adjusted_p, Real)
+                or not math.isfinite(float(adjusted_p))
+                or not 0.0 <= float(adjusted_p) <= 1.0
+            ):
+                raise ValueError(f"Invalid Holm-adjusted p-value for {pair_id!r}.")
+            significant = p_item.get("significant_holm")
+            if not isinstance(significant, bool):
+                raise ValueError(f"Missing Holm significance decision for {pair_id!r}.")
+            if significant != (float(adjusted_p) <= alpha):
+                raise ValueError(f"Holm significance decision is inconsistent for {pair_id!r}.")
+
+            counts = []
+            for field in ("algorithm_a_wins", "ties", "algorithm_b_wins"):
+                value = w_item.get(field)
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ValueError(f"{field} must be a non-negative integer for {pair_id!r}.")
+                counts.append(value)
+            if w_item.get("problem_count") != len(problem_ids) or sum(counts) != len(problem_ids):
+                raise ValueError(f"Win/tie/loss counts do not match complete problems for {pair_id!r}.")
+
+            normalized[pair_id] = {
+                "algorithm_a": algorithm_a,
+                "algorithm_b": algorithm_b,
+                "raw_p_value": float(p_item.get("p_value")),
+                "holm_adjusted_p_value": float(adjusted_p),
+                "significant_holm": significant,
+                "algorithm_a_wins": counts[0],
+                "ties": counts[1],
+                "algorithm_b_wins": counts[2],
+                "problem_count": len(problem_ids),
+            }
+
+        metadata = prepared.get("algorithms", {})
+        names = {}
+        average_ranks = {}
+        for index, algorithm_id in enumerate(algorithm_ids):
+            item = metadata.get(algorithm_id, {}) if isinstance(metadata, dict) else {}
+            name = item.get("name", algorithm_id) if isinstance(item, dict) else algorithm_id
+            names[algorithm_id] = name if isinstance(name, str) and name.strip() else algorithm_id
+            average_ranks[algorithm_id] = float(ranks[:, index].mean())
+        ordered_ids = sorted(
+            algorithm_ids,
+            key=lambda item: (average_ranks[item], names[item].casefold(), item),
+        )
+
+        matrix = []
+        for row_index, row_id in enumerate(ordered_ids):
+            row_cells = []
+            for column_index, column_id in enumerate(ordered_ids):
+                if row_index == column_index:
+                    row_cells.append({
+                        "row_algorithm_id": row_id,
+                        "column_algorithm_id": column_id,
+                        "kind": "diagonal",
+                        "text": "—",
+                    })
+                else:
+                    pair_id = (
+                        f"{row_id}__vs__{column_id}"
+                        if algorithm_ids.index(row_id) < algorithm_ids.index(column_id)
+                        else f"{column_id}__vs__{row_id}"
+                    )
+                    pair = normalized[pair_id]
+                    if row_index < column_index:
+                        row_cells.append({
+                            "row_algorithm_id": row_id,
+                            "column_algorithm_id": column_id,
+                            "kind": "wilcoxon_holm",
+                            "adjusted_p_value": pair["holm_adjusted_p_value"],
+                            "significant": pair["significant_holm"],
+                            "text": (
+                                f"p_adj = {pair['holm_adjusted_p_value']:.3f}\\n"
+                                f"{'*' if pair['significant_holm'] else 'ns'}"
+                            ),
+                        })
+                    else:
+                        if row_id == pair["algorithm_a"]:
+                            wins, ties, losses = (
+                                pair["algorithm_a_wins"], pair["ties"],
+                                pair["algorithm_b_wins"],
+                            )
+                        else:
+                            wins, ties, losses = (
+                                pair["algorithm_b_wins"], pair["ties"],
+                                pair["algorithm_a_wins"],
+                            )
+                        row_cells.append({
+                            "row_algorithm_id": row_id,
+                            "column_algorithm_id": column_id,
+                            "kind": "win_tie_loss",
+                            "wins": wins,
+                            "ties": ties,
+                            "losses": losses,
+                            "text": f"W–T–L\\n{wins}–{ties}–{losses}",
+                        })
+            matrix.append(row_cells)
+
+        destination = Path(output_dir)
+        destination.mkdir(parents=True, exist_ok=True)
+        figure_size = (max(8.0, 1.8 * len(ordered_ids) + 3.2),
+                       max(6.5, 1.45 * len(ordered_ids) + 3.4))
+        figure = Figure(figsize=figure_size, constrained_layout=True)
+        axis = figure.subplots()
+        axis.set_xlim(-0.5, len(ordered_ids) - 0.5)
+        axis.set_ylim(len(ordered_ids) - 0.5, -0.5)
+        axis.set_aspect("equal")
+        axis.axis("off")
+
+        from matplotlib.patches import Rectangle
+
+        for row_index, row in enumerate(matrix):
+            for column_index, cell in enumerate(row):
+                if cell["kind"] == "diagonal":
+                    facecolor = "#E8E8E8"
+                    text_color = "#555555"
+                elif cell["kind"] == "wilcoxon_holm":
+                    facecolor = "#F4CCCC" if cell["significant"] else "#F1F3F5"
+                    text_color = "#7F1D1D" if cell["significant"] else "#333333"
+                else:
+                    facecolor = "#E8F0F7"
+                    text_color = "#243B53"
+                axis.add_patch(Rectangle(
+                    (column_index - 0.47, row_index - 0.47),
+                    0.94, 0.94,
+                    facecolor=facecolor,
+                    edgecolor="white",
+                    linewidth=1.5,
+                ))
+                axis.text(
+                    column_index, row_index, cell["text"],
+                    ha="center", va="center", fontsize=9.5,
+                    color=text_color, fontweight="medium",
+                )
+
+        axis.set_xticks(
+            range(len(ordered_ids)),
+            labels=[names[item] for item in ordered_ids],
+        )
+        axis.set_yticks(
+            range(len(ordered_ids)),
+            labels=[names[item] for item in ordered_ids],
+        )
+        axis.xaxis.tick_top()
+        axis.tick_params(axis="both", length=0, pad=10, labelsize=9)
+        axis.set_title(
+            "Pairwise Statistical Comparison\\n"
+            f"Wilcoxon signed-rank · Holm correction · {len(problem_ids)} complete problems",
+            fontsize=13,
+            pad=28,
+        )
+        figure.text(
+            0.5, 0.025,
+            f"Upper triangle: Holm-adjusted p-value (* significant at α = {alpha:.2f}; ns = not significant)  "
+            "·  Lower triangle: row algorithm W–T–L against column algorithm\\n"
+            "Wilcoxon observations are per-problem ranks; W–T–L is descriptive and is not a significance test.",
+            ha="center", va="bottom", fontsize=8.5, color="#555555",
+        )
+
+        campaign_id = prepared.get("campaign_id", "campaign")
+        safe_campaign = "".join(
+            char if char.isalnum() or char in "-_" else "_"
+            for char in str(campaign_id)
+        ).strip("_") or "campaign"
+        files = []
+        try:
+            for output_format in output_formats:
+                path = destination / f"pairwise_statistical_comparison_{safe_campaign}.{output_format}"
+                figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+                files.append({
+                    "format": output_format,
+                    "path": str(path),
+                    "algorithm_count": len(ordered_ids),
+                    "problem_count": len(problem_ids),
+                })
+        finally:
+            figure.clear()
+
+        return {
+            "campaign_id": campaign_id,
+            "alpha": alpha,
+            "test": "wilcoxon_signed_rank",
+            "multiple_comparison_correction": "holm",
+            "statistical_unit": "problem",
+            "algorithm_order": [
+                {
+                    "algorithm_id": item,
+                    "algorithm_name": names[item],
+                    "average_rank": average_ranks[item],
+                }
+                for item in ordered_ids
+            ],
+            "comparisons": list(normalized.values()),
+            "matrix": matrix,
+            "files": files,
+            "summary": {
+                "algorithm_count": len(ordered_ids),
+                "complete_problem_count": len(problem_ids),
+                "pairwise_comparison_count": len(normalized),
+                "holm_significant_pair_count": sum(
+                    item["significant_holm"] for item in normalized.values()
+                ),
+                "file_count": len(files),
+                "status": "available",
+            },
+            "interpretation": (
+                "The upper triangle reports Holm-adjusted p-values from paired "
+                "Wilcoxon signed-rank tests on per-problem algorithm ranks. "
+                "The lower triangle reports descriptive wins, ties, and losses "
+                "for the row algorithm against the column algorithm. W/T/L counts "
+                "do not establish statistical significance."
+            ),
+        }
