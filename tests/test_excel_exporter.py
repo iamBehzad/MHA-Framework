@@ -171,7 +171,7 @@ def make_inputs():
         "pairwise_win_tie_loss": {
             "comparisons": {
                 "alg_a__vs__alg_b": {
-                    "algorithm_a": "alg_a", "algorithm_a_wins": 2, "ties": 0,
+                    "algorithm_a": "alg_a", "algorithm_b": "alg_b", "algorithm_a_wins": 2, "ties": 0,
                     "algorithm_b_wins": 1, "problem_count": 3,
                 },
             },
