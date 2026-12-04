@@ -521,3 +521,122 @@ class DiagnosticPlotter:
                 "file_count": sum(len(item["paths"]) for item in files),
             },
         }
+
+    @classmethod
+    def plot_campaign(
+        cls,
+        campaign: Mapping[str, Any],
+        convergence_data: Mapping[str, Any],
+        output_dir: str | Path,
+        *,
+        dimensions: Sequence[int] = (0, 1),
+        color_by: str = "fe",
+        show_population_std: bool = True,
+        show_convergence_std: bool = True,
+        formats: Iterable[str] = ("svg", "png"),
+        dpi: int = 300,
+    ) -> dict[str, Any]:
+        """Render available trial diagnostics and one convergence plot per algorithm/problem.
+
+        Search-history and population-fitness plots are generated per Trial.
+        Single-algorithm convergence plots use the common-FE aggregate across
+        successful independent Trials, not an arbitrarily selected seed.
+        """
+        if not isinstance(campaign, Mapping):
+            raise TypeError("campaign must be a mapping.")
+        if not isinstance(convergence_data, Mapping):
+            raise TypeError("convergence_data must be a mapping.")
+        experiments = campaign.get("experiments")
+        if not isinstance(experiments, list):
+            raise ValueError("campaign.experiments must be a list.")
+        convergence_records = convergence_data.get("records")
+        if not isinstance(convergence_records, list):
+            raise ValueError("convergence_data.records must be a list.")
+
+        destination = Path(output_dir)
+        destination.mkdir(parents=True, exist_ok=True)
+        trial_outputs = []
+        skipped_trials = []
+        for experiment_index, experiment in enumerate(experiments):
+            if not isinstance(experiment, Mapping):
+                skipped_trials.append({
+                    "experiment_index": experiment_index,
+                    "reason": "Experiment record is invalid.",
+                })
+                continue
+            experiment_id = cls._slug(experiment.get("experiment_id", f"experiment_{experiment_index}"))
+            trials = experiment.get("trials")
+            if not isinstance(trials, list):
+                skipped_trials.append({
+                    "experiment_id": experiment_id,
+                    "reason": "Experiment trials are unavailable.",
+                })
+                continue
+            for trial_index, trial in enumerate(trials):
+                if not isinstance(trial, Mapping):
+                    skipped_trials.append({
+                        "experiment_id": experiment_id,
+                        "trial_index": trial_index,
+                        "reason": "Trial record is invalid.",
+                    })
+                    continue
+                try:
+                    output = cls.plot_trial(
+                        trial,
+                        destination / "trials" / experiment_id,
+                        dimensions=dimensions,
+                        color_by=color_by,
+                        show_population_std=show_population_std,
+                        formats=formats,
+                        dpi=dpi,
+                    )
+                except (TypeError, ValueError) as exc:
+                    skipped_trials.append({
+                        "experiment_id": experiment_id,
+                        "trial_id": (trial.get("identity") or {}).get("trial_id")
+                        if isinstance(trial.get("identity"), Mapping) else None,
+                        "reason": str(exc),
+                    })
+                    continue
+                if output["summary"]["plot_count"]:
+                    trial_outputs.append(output)
+
+        convergence_outputs = []
+        skipped_convergence = []
+        for index, record in enumerate(convergence_records):
+            try:
+                output = cls.plot_single_algorithm_convergence(
+                    record,
+                    destination / "single_algorithm_convergence",
+                    show_std=show_convergence_std,
+                    formats=formats,
+                    dpi=dpi,
+                )
+                convergence_outputs.append(output)
+            except (TypeError, ValueError) as exc:
+                skipped_convergence.append({
+                    "record_index": index,
+                    "reason": str(exc),
+                })
+
+        trial_file_count = sum(
+            item["summary"]["file_count"] for item in trial_outputs
+        )
+        convergence_file_count = sum(
+            len(item["paths"]) for item in convergence_outputs
+        )
+        return {
+            "output_dir": str(destination),
+            "trial_diagnostics": trial_outputs,
+            "single_algorithm_convergence": convergence_outputs,
+            "skipped_trials": skipped_trials,
+            "skipped_convergence": skipped_convergence,
+            "summary": {
+                "trial_count_with_diagnostics": len(trial_outputs),
+                "single_convergence_plot_count": len(convergence_outputs),
+                "trial_plot_file_count": trial_file_count,
+                "convergence_plot_file_count": convergence_file_count,
+                "total_plot_file_count": trial_file_count + convergence_file_count,
+            },
+        }
+
