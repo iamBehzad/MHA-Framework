@@ -440,9 +440,7 @@ class AnalysisRunRunner:
                     wilcoxon = statistical_analysis.get("wilcoxon")
                     pairwise_wtl = statistical_analysis.get("pairwise_win_tie_loss")
                     if (
-                        isinstance(wilcoxon, dict)
-                        and wilcoxon.get("status") == "available"
-                        and isinstance(pairwise_wtl, dict)
+                        isinstance(pairwise_wtl, dict)
                         and pairwise_wtl.get("status") == "available"
                     ):
                         pairwise_plot = PairwiseStatisticalComparisonPlotter.plot(
@@ -471,9 +469,9 @@ class AnalysisRunRunner:
                         )
                     else:
                         reason = (
-                            wilcoxon.get("reason", "Paired Wilcoxon results are unavailable.")
-                            if isinstance(wilcoxon, dict)
-                            else "Paired Wilcoxon results are missing."
+                            pairwise_wtl.get("reason", "Pairwise win/tie/loss results are unavailable.")
+                            if isinstance(pairwise_wtl, dict)
+                            else "Pairwise win/tie/loss results are missing."
                         )
                         manifest["summary"]["pairwise_statistical_comparison"] = {
                             "status": "not_available",
