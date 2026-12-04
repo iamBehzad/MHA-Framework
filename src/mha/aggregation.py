@@ -4,6 +4,8 @@ import math
 
 from numbers import Real
 from statistics import fmean, median
+
+import numpy as np
 from typing import Any
 
 
@@ -563,15 +565,35 @@ class ResultAggregator:
                 mean_fitness = fmean(fitness_values)
                 median_fitness = median(fitness_values)
 
+                minimum_fitness = min(fitness_values)
+                maximum_fitness = max(fitness_values)
+
+                standard_deviation_fitness = (
+                    float(np.std(fitness_values, ddof=1))
+                    if successful_count >= 2
+                    else None
+                )
+
+                q1, q3 = np.percentile(
+                    fitness_values,
+                    [25, 75],
+                    method="linear",
+                )
+                iqr_fitness = float(q3 - q1)
+
                 if group["problem"]["minmax"] == "min":
-                    best_fitness = min(fitness_values)
-                    worst_fitness = max(fitness_values)
+                    best_fitness = minimum_fitness
+                    worst_fitness = maximum_fitness
                 else:
-                    best_fitness = max(fitness_values)
-                    worst_fitness = min(fitness_values)
+                    best_fitness = maximum_fitness
+                    worst_fitness = minimum_fitness
             else:
                 mean_fitness = None
                 median_fitness = None
+                minimum_fitness = None
+                maximum_fitness = None
+                standard_deviation_fitness = None
+                iqr_fitness = None
                 best_fitness = None
                 worst_fitness = None
 
@@ -590,7 +612,11 @@ class ResultAggregator:
             )
 
             group["mean_fitness"] = mean_fitness
+            group["standard_deviation_fitness"] = standard_deviation_fitness
             group["median_fitness"] = median_fitness
+            group["minimum_fitness"] = minimum_fitness
+            group["maximum_fitness"] = maximum_fitness
+            group["iqr_fitness"] = iqr_fitness
             group["best_fitness"] = best_fitness
             group["worst_fitness"] = worst_fitness
 
