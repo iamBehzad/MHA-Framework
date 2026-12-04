@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from numbers import Real
 from pathlib import Path
@@ -888,10 +889,20 @@ class BoxPlotter:
                         ),
                         single_problem=True,
                     )
-                    safe_problem = "".join(
+                    # Problem IDs may contain serialized benchmark metadata and
+                    # exceed Windows' per-component filename limit. Keep a short,
+                    # deterministic slug plus a digest to avoid collisions.
+                    problem_slug = "".join(
                         char if char.isalnum() or char in "-_" else "_"
                         for char in str(problem_id)
-                    ).strip("_") or f"problem_{problem_index:02d}"
+                    ).strip("_")
+                    problem_digest = hashlib.sha256(
+                        str(problem_id).encode("utf-8")
+                    ).hexdigest()[:10]
+                    safe_problem = (
+                        f"{problem_slug[:48]}_{problem_digest}"
+                        if problem_slug else f"problem_{problem_index:02d}_{problem_digest}"
+                    )
                     try:
                         for output_format in output_formats:
                             path = destination / (
