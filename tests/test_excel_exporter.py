@@ -246,7 +246,7 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
         "Convergence Trials",
         "Publication Descriptive",
         "Pairwise Wilcoxon",
-        "Average Ranks",
+        "Friedman Ranks",
         "Performance Summary",
     }
     assert expected.issubset(set(workbook.sheetnames))
@@ -275,7 +275,10 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
     assert workbook["Publication Descriptive"]["B2"].value == "Best"
     assert workbook["Publication Descriptive"]["C2"].value == 0.1
     assert workbook["Pairwise Wilcoxon"]["H2"].value == "available"
-    assert workbook["Average Ranks"]["A2"].value == "A"
+    assert workbook["Friedman Ranks"]["A1"].value == "Algorithm"
+    assert workbook["Friedman Ranks"]["B1"].value == "Friedman Average Rank"
+    assert workbook["Friedman Ranks"]["C1"].value == "Friedman Rank"
+    assert workbook["Friedman Ranks"]["A2"].value == "A"
     assert workbook["Performance Summary"]["G2"].value == 200
 
     styled = load_workbook(output, data_only=False)
@@ -332,7 +335,7 @@ def test_export_supports_missing_optional_analysis_outputs(tmp_path):
         "Descriptive Stats",
         "Publication Descriptive",
         "Pairwise Wilcoxon",
-        "Average Ranks",
+        "Friedman Ranks",
         "Performance Summary",
     ]
 
