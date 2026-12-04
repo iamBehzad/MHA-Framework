@@ -623,7 +623,9 @@ class RuntimeComparisonPlotter:
                     title=f"Mean Runtime Across Benchmarks\n"
                           f"Equal-weight mean of benchmark means · {mode}",
                     labels=[names[a] for a in common_ids],
-                    values=mean_values, lower=std_values, upper=std_values,
+                    values=mean_values,
+                    lower=[min(std, mean) for mean, std in zip(mean_values, std_values)],
+                    upper=std_values,
                     colors=[colors[a] for a in common_ids],
                     ylabel="Mean runtime (seconds)",
                 )
@@ -674,6 +676,7 @@ class RuntimeComparisonPlotter:
                 "algorithm_count": len(algorithm_ids),
                 "problem_count": len({p["problem_id"] for p in panels}),
                 "panel_count": len(panels),
+                "page_count": len(panels),
                 "by_benchmark_chart_count": counts.get("by_benchmark", 0),
                 "grouped_benchmark_chart_count": counts.get("grouped_benchmarks", 0),
                 "overall_mean_chart_count": counts.get("overall_mean", 0),
