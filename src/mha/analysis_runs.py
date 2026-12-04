@@ -173,7 +173,7 @@ class AnalysisRunRunner:
 
             plotting = ConvergencePlotter.plot_campaign(
                 convergence,
-                run_dir / "plots",
+                run_dir / "plots" / "convergence" / "overview",
                 formats=output_formats,
                 show_std=show_std,
                 dpi=dpi,
@@ -246,7 +246,7 @@ class AnalysisRunRunner:
                 if trial_algorithm_count >= 2 and trial_problem_count >= 1:
                     box_plot = BoxPlotter.plot(
                         trial_fitness,
-                        run_dir / "plots",
+                        run_dir / "plots" / "box_plot",
                         formats=output_formats,
                         dpi=dpi,
                     )
@@ -323,7 +323,7 @@ class AnalysisRunRunner:
                     self._write_json(prepared_path, prepared)
                     average_rank = AverageRankPlotter.plot(
                         prepared,
-                        run_dir / "plots",
+                        run_dir / "plots" / "average_rank" / "overview",
                         formats=output_formats,
                         dpi=dpi,
                     )
@@ -352,7 +352,7 @@ class AnalysisRunRunner:
 
                     rank_comparison = RankComparisonPlotter.plot(
                         prepared,
-                        run_dir / "plots",
+                        run_dir / "plots" / "rank_comparison" / "overview",
                         formats=output_formats,
                         dpi=dpi,
                     )
@@ -400,7 +400,7 @@ class AnalysisRunRunner:
                         cd_plot = CriticalDifferencePlotter.plot(
                             prepared,
                             cd_data,
-                            run_dir / "plots",
+                            run_dir / "plots" / "critical_difference" / "overview",
                             formats=output_formats,
                             dpi=dpi,
                         )
