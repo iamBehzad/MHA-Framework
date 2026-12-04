@@ -56,12 +56,14 @@ def test_analysis_run_persists_manifest_and_convergence_json(
         formats,
         show_std,
         dpi,
+        y_scale,
     ):
         assert convergence == CONVERGENCE
         assert Path(output_dir).name == "plots"
         assert formats == ("svg", "png")
         assert show_std is True
         assert dpi == 300
+        assert y_scale == "linear"
         plot_dir = Path(output_dir)
         plot_dir.mkdir(parents=True, exist_ok=True)
         svg_path = plot_dir / "convergence.svg"
@@ -99,6 +101,7 @@ def test_analysis_run_persists_manifest_and_convergence_json(
     assert engine.calls == ["campaign_test"]
     assert result["manifest"]["status"] == "completed"
     assert result["manifest"]["warnings"] == []
+    assert result["manifest"]["configuration"]["y_scale"] == "linear"
     assert result["manifest"]["artifacts"]["convergence_data"] == "convergence.json"
     assert [
         item["path"]
@@ -112,6 +115,37 @@ def test_analysis_run_persists_manifest_and_convergence_json(
     )
     assert manifest["status"] == "completed"
     assert convergence == CONVERGENCE
+
+
+def test_analysis_run_passes_log_scale_to_plotter_and_manifest(tmp_path, monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergenceAnalyzer.analyze_campaign",
+        lambda campaign: CONVERGENCE,
+    )
+
+    def fake_plot_campaign(convergence, output_dir, *, formats, show_std, dpi, y_scale):
+        captured["y_scale"] = y_scale
+        return {
+            "files": [],
+            "skipped_groups": [],
+            "warnings": [],
+            "summary": {"plot_group_count": 0, "file_count": 0},
+        }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.ConvergencePlotter.plot_campaign",
+        fake_plot_campaign,
+    )
+
+    result = AnalysisRunRunner(
+        analysis_root_dir=tmp_path / "analysis_runs",
+        engine=FakeEngine(),
+    ).run_campaign("campaign_test", run_id="run_log", y_scale="log")
+
+    assert captured["y_scale"] == "log"
+    assert result["manifest"]["configuration"]["y_scale"] == "log"
 
 
 def test_analysis_run_records_warning_for_excluded_trials(
