@@ -186,10 +186,9 @@ class DiagnosticRecorder:
         if isinstance(agent, AgentSnapshot):
             return agent.agent_id, agent.position, agent.fitness
         if isinstance(agent, Mapping):
-            missing = {"agent_id", "position", "fitness"} - set(agent)
-            if missing:
-                raise ValueError(f"agent is missing required fields: {sorted(missing)}")
-            return agent["agent_id"], agent["position"], agent["fitness"]
+            if "fitness" not in agent:
+                raise ValueError("agent is missing required field: fitness")
+            return agent.get("agent_id"), agent.get("position"), agent["fitness"]
         raise TypeError("agents must contain AgentSnapshot or mapping values.")
 
     def record_population(
@@ -220,26 +219,29 @@ class DiagnosticRecorder:
         for index, agent in enumerate(materialized):
             agent_id, position, fitness = self._agent_fields(agent)
             normalized_fitness = self._finite_number(fitness, f"agents[{index}].fitness")
-            normalized_position = self._position(position)
             fitness_values.append(normalized_fitness)
 
-            if isinstance(agent_id, bool) or not isinstance(agent_id, (str, Integral)):
-                identity_error = "Agent IDs must be non-empty strings or integers."
-            else:
-                normalized_id = str(agent_id)
-                if not normalized_id:
-                    identity_error = "Agent IDs must not be empty."
-                ids.append(normalized_id)
+            if self.config.agent_trajectory:
+                normalized_position = self._position(position)
+                if isinstance(agent_id, bool) or not isinstance(agent_id, (str, Integral)):
+                    identity_error = "Agent IDs must be non-empty strings or integers."
+                else:
+                    normalized_id = str(agent_id)
+                    if not normalized_id:
+                        identity_error = "Agent IDs must not be empty."
+                    ids.append(normalized_id)
 
-            parsed.append(
-                {
-                    "agent_id": str(agent_id) if agent_id is not None else None,
-                    "position": normalized_position,
-                    "fitness": normalized_fitness,
-                }
-            )
+                parsed.append(
+                    {
+                        "agent_id": str(agent_id) if agent_id is not None else None,
+                        "position": normalized_position,
+                        "fitness": normalized_fitness,
+                    }
+                )
 
-        if len(ids) != len(materialized) or len(set(ids)) != len(ids):
+        if self.config.agent_trajectory and (
+            len(ids) != len(materialized) or len(set(ids)) != len(ids)
+        ):
             identity_error = identity_error or "Agent IDs must be present and unique per snapshot."
 
         self._last_iteration = int(iteration)
