@@ -179,21 +179,69 @@ class ConvergenceAnalyzer:
                 })
                 continue
 
-            group_id = cls._canonical_id({
-                "algorithm": required_algorithm,
-                "problem": required_problem,
-            })
+            budget = metadata.get("budget")
+            budget = budget if isinstance(budget, dict) else {}
+            reproducibility = metadata.get("reproducibility")
+            reproducibility = (
+                reproducibility if isinstance(reproducibility, dict) else {}
+            )
+            epoch_limit = required_algorithm["parameters"]
+            epoch_limit = (
+                epoch_limit.get("epoch")
+                if isinstance(epoch_limit, dict)
+                else None
+            )
+            protocol = {
+                "budget": {
+                    "type": budget.get("type"),
+                    "max_fe": budget.get("max_fe"),
+                    "termination_policy": budget.get("termination_policy"),
+                },
+                "reproducibility": reproducibility,
+                "epoch_limit": epoch_limit,
+            }
 
-            group = groups.setdefault(
-                group_id,
-                {
+            try:
+                protocol_id = cls._canonical_id(protocol)
+            except (TypeError, ValueError):
+                exclusions.append({
+                    "experiment_id": experiment_id,
+                    "reason": "Experiment protocol is not JSON-compatible.",
+                })
+                continue
+
+            group_key = cls._canonical_id({
+                "algorithm": algorithm_id,
+                "problem": problem_id,
+            })
+            group = groups.get(group_key)
+
+            if group is not None and group["protocol_id"] != protocol_id:
+                exclusions.append({
+                    "experiment_id": experiment_id,
+                    "reason": (
+                        "Experiment protocol mismatch within the same "
+                        "algorithm/problem group."
+                    ),
+                })
+                continue
+
+            if group is None:
+                group = {
+                    "group_id": cls._canonical_id({
+                        "algorithm": required_algorithm,
+                        "problem": required_problem,
+                        "protocol": protocol,
+                    }),
                     "algorithm_id": algorithm_id,
                     "algorithm": required_algorithm,
                     "problem_id": problem_id,
                     "problem": required_problem,
+                    "protocol_id": protocol_id,
+                    "protocol": protocol,
                     "trials": [],
-                },
-            )
+                }
+                groups[group_key] = group
 
             trials = experiment.get("trials")
             if not isinstance(trials, list):
@@ -302,11 +350,12 @@ class ConvergenceAnalyzer:
                 })
 
             records.append({
-                "group_id": group_id,
+                "group_id": group["group_id"],
                 "algorithm_id": group["algorithm_id"],
                 "algorithm": group["algorithm"],
                 "problem_id": group["problem_id"],
                 "problem": group["problem"],
+                "protocol": group["protocol"],
                 "minmax": group["problem"]["minmax"],
                 "trial_count": len(trials),
                 "common_max_fe": common_max_fe,
