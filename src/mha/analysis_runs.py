@@ -137,7 +137,7 @@ class AnalysisRunRunner:
             "status": "running",
             "configuration": {
                 "analyses": (
-                    ["convergence", "average_rank"]
+                    ["convergence", "average_rank", "critical_difference"]
                     if include_average_rank else ["convergence"]
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
