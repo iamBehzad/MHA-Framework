@@ -330,6 +330,38 @@ def test_analysis_run_persists_average_rank_artifacts(
         "mha.analysis_runs.AverageRankPlotter.plot",
         fake_average_rank_plot,
     )
+    statistical_result = {
+        "friedman": {"status": "available", "significant": True, "p_value": 0.04},
+        "nemenyi": {"status": "available"},
+        "critical_difference_diagram": {"status": "available", "reason": None},
+    }
+    monkeypatch.setattr(
+        "mha.analysis_runs.StatisticalAnalyzer.analyze",
+        lambda value: statistical_result,
+    )
+
+    def fake_cd_plot(value, cd_data, output_dir, *, formats, dpi):
+        assert value == prepared
+        assert cd_data == statistical_result["critical_difference_diagram"]
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        svg_path = output / "critical_difference.svg"
+        svg_path.write_text("<svg/>", encoding="utf-8")
+        return {
+            "files": [{"path": str(svg_path), "format": "svg"}],
+            "summary": {
+                "algorithm_count": 2,
+                "complete_problem_count": 2,
+                "group_count": 1,
+                "file_count": 1,
+            },
+            "critical_difference": 1.5,
+        }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.CriticalDifferencePlotter.plot",
+        fake_cd_plot,
+    )
 
     result = AnalysisRunRunner(
         analysis_root_dir=tmp_path / "analysis_runs",
@@ -338,7 +370,7 @@ def test_analysis_run_persists_average_rank_artifacts(
 
     manifest = result["manifest"]
     assert manifest["configuration"]["analyses"] == [
-        "convergence", "average_rank"
+        "convergence", "average_rank", "critical_difference"
     ]
     assert manifest["configuration"]["comparison_statistic"] == "mean_fitness"
     assert manifest["summary"]["average_rank"]["status"] == "available"
@@ -350,11 +382,23 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert manifest["artifacts"]["average_rank_plots"][0]["path"] == (
         "plots/average_rank.svg"
     )
+    assert manifest["summary"]["critical_difference"]["status"] == "available"
+    assert manifest["artifacts"]["statistical_analysis_data"] == (
+        "statistical_analysis.json"
+    )
+    assert manifest["artifacts"]["critical_difference_data"] == (
+        "critical_difference_diagram.json"
+    )
+    assert manifest["artifacts"]["critical_difference_plots"][0]["path"] == (
+        "plots/critical_difference.svg"
+    )
 
     run_dir = Path(result["run_dir"])
     assert (run_dir / "comparison.json").is_file()
     assert (run_dir / "statistical_prepared.json").is_file()
     assert (run_dir / "average_rank.json").is_file()
+    assert (run_dir / "statistical_analysis.json").is_file()
+    assert (run_dir / "critical_difference_diagram.json").is_file()
 
 
 def test_analysis_run_warns_when_average_rank_is_not_available(
