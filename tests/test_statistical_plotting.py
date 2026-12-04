@@ -282,7 +282,10 @@ def test_box_plot_exports_svg_and_png_from_trial_values(tmp_path):
 
 def test_box_plot_rejects_one_algorithm(tmp_path):
     data = make_trial_fitness_data()
-    data["records"] = data["records"][:2]
+    data["records"] = [
+        record for record in data["records"]
+        if record["algorithm_id"] == "algo_a"
+    ]
 
     with pytest.raises(ValueError, match="At least two algorithms"):
         BoxPlotter.plot(data, tmp_path)
