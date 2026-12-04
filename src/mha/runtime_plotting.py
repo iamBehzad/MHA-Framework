@@ -432,6 +432,7 @@ class RuntimeComparisonPlotter:
         formats: tuple[str, ...], dpi: int, files: list[dict[str, Any]],
         chart_type: str, metadata: dict[str, Any],
     ) -> None:
+        destination.mkdir(parents=True, exist_ok=True)
         for output_format in formats:
             path = destination / f"{stem}.{output_format}"
             figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
@@ -576,7 +577,7 @@ class RuntimeComparisonPlotter:
                         q1, med, q3 = np.percentile(arr, [25, 50, 75], method="linear")
                         vals.append(float(med)); lows.append(float(med-q1)); highs.append(float(q3-med))
                     else:
-                        vals.append(0.0); lows.append(0.0); highs.append(0.0)
+                        vals.append(float("nan")); lows.append(float("nan")); highs.append(float("nan"))
                 axis.bar(positions, vals, width=width, color=colors[aid],
                          label=names[aid], yerr=np.asarray([lows, highs]),
                          capsize=3, edgecolor="white", linewidth=0.5)
