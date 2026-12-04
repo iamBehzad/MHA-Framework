@@ -491,7 +491,9 @@ class ExcelExporter:
             directions[problem] = str(problem_meta.get("minmax") or "min").lower()
             bucket = grouped.setdefault(problem, {}).setdefault(algorithm, {})
             protocol = metadata.get("trials") or {}
-            expected_seeds[(problem, algorithm)] = set(protocol.get("seeds") or [])
+            expected_seeds.setdefault((problem, algorithm), set()).update(
+                protocol.get("seeds") or []
+            )
             for trial in experiment.get("trials", []):
                 identity = trial.get("identity") or {}
                 execution = trial.get("execution") or {}
@@ -858,7 +860,7 @@ class ExcelExporter:
         cls._write_sheet(
             workbook, "Pairwise Wilcoxon",
             ["Problem", "Comparison", "Paired N", "p-value", "Holm p-value",
-             "H", "Winner", "Status / Reason"],
+             "H", "Winner (+ reference / - comparator / = NS)", "Status / Reason"],
             cls._pairwise_wilcoxon_rows(campaign),
         )
         cls._write_sheet(
