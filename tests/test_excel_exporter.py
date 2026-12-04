@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from openpyxl import load_workbook
 import pytest
 
@@ -57,6 +59,24 @@ def make_inputs():
             }],
         }],
     }
+
+    # Keep campaign trials genuinely paired for publication Wilcoxon tests.
+    campaign["experiments"][0]["trials"].append({
+        "identity": {"trial_id": "trial_22", "seed": 22},
+        "execution": {"status": "success", "runtime_seconds": 1.30},
+        "optimization": {"best_fitness": 0.2, "best_solution": [0.2, 0.3]},
+        "budget": {"requested_fe": 100, "actual_fe": 100, "internal_fe": 100},
+        "diagnostics": {"tracker_best_fitness": 0.2, "tracker_fe_count": 100},
+        "error": None,
+    })
+    experiment_b = deepcopy(campaign["experiments"][0])
+    experiment_b["experiment_id"] = "exp_b_sphere"
+    experiment_b["metadata"]["algorithm"]["name"] = "B"
+    experiment_b["trials"][0]["optimization"]["best_fitness"] = 0.3
+    experiment_b["trials"][1]["optimization"]["best_fitness"] = 0.4
+    experiment_b["trials"][0]["identity"]["trial_id"] = "b_trial_11"
+    experiment_b["trials"][1]["identity"]["trial_id"] = "b_trial_22"
+    campaign["experiments"].append(experiment_b)
 
     aggregation = {
         "campaign_id": "campaign_test",
@@ -254,9 +274,9 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
     assert workbook["Publication Descriptive"].max_column == 4
     assert workbook["Publication Descriptive"]["B2"].value == "Best"
     assert workbook["Publication Descriptive"]["C2"].value == 0.1
-    assert workbook["Pairwise Wilcoxon"]["H2"].value.startswith("not_available")
+    assert workbook["Pairwise Wilcoxon"]["H2"].value == "available"
     assert workbook["Average Ranks"]["A2"].value == "A"
-    assert workbook["Performance Summary"]["G2"].value == 100
+    assert workbook["Performance Summary"]["G2"].value == 200
 
     styled = load_workbook(output, data_only=False)
     assert styled["Mean Comparison"]["C2"].font.bold is True
