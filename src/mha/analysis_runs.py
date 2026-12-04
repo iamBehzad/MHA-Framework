@@ -17,7 +17,11 @@ from mha.comparison import ComparisonBuilder
 from mha.plotting import ConvergencePlotter
 from mha.reporting import ConvergenceAnalyzer
 from mha.statistics import StatisticalAnalyzer
-from mha.statistical_plotting import (\n    AverageRankPlotter,\n    CriticalDifferencePlotter,\n    RankComparisonPlotter,\n)
+from mha.statistical_plotting import (
+    AverageRankPlotter,
+    CriticalDifferencePlotter,
+    RankComparisonPlotter,
+)
 
 
 class AnalysisRunRunner:
