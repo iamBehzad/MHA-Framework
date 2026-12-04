@@ -316,7 +316,7 @@ class ConvergencePlotter:
                         warning["algorithm"] for warning in group_band_warnings
                     )
                     title += (
-                        "\\nStandard-deviation band omitted for "
+                        "\nStandard-deviation band omitted for "
                         f"{omitted_algorithms}: mean − std ≤ 0"
                     )
                 axis.set_title(title)
