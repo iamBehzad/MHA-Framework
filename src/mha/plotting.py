@@ -203,6 +203,7 @@ class ConvergencePlotter:
         formats: Iterable[str] = ("svg", "png"),
         show_std: bool = True,
         dpi: int = 300,
+        y_scale: str = "linear",
     ) -> dict[str, Any]:
         """Create one comparative plot per compatible problem/protocol group.
 
@@ -213,6 +214,8 @@ class ConvergencePlotter:
             raise TypeError("show_std must be a boolean.")
         if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi < 1:
             raise ValueError("dpi must be a positive integer.")
+        if y_scale not in {"linear", "log"}:
+            raise ValueError("y_scale must be either 'linear' or 'log'.")
 
         output_formats = cls._validate_formats(formats)
         campaign_id, groups, skipped = cls._comparison_groups(convergence)
@@ -220,6 +223,7 @@ class ConvergencePlotter:
         destination.mkdir(parents=True, exist_ok=True)
 
         files: list[dict[str, Any]] = []
+        plot_warnings: list[dict[str, Any]] = []
         rendered_group_count = 0
         for group in groups:
             records = group["records"]
@@ -239,15 +243,34 @@ class ConvergencePlotter:
                 })
                 continue
 
+            series_by_algorithm = []
+            invalid_log_series = []
+            for record in records:
+                x_values, means, deviations = cls._validated_series(
+                    record,
+                    common_max_fe,
+                )
+                name = record["algorithm"]["name"]
+                if y_scale == "log" and any(value <= 0 for value in means):
+                    invalid_log_series.append(name)
+                series_by_algorithm.append((record, x_values, means, deviations))
+
+            if invalid_log_series:
+                skipped.append({
+                    "problem_id": group["problem_id"],
+                    "problem": group["problem"]["name"],
+                    "reason": (
+                        "Logarithmic y-axis requires strictly positive mean fitness; "
+                        f"non-positive values found for: {', '.join(invalid_log_series)}."
+                    ),
+                })
+                continue
+
             figure = Figure(figsize=(9.0, 5.6), constrained_layout=True)
             axis = figure.subplots()
 
             try:
-                for record in records:
-                    x_values, means, deviations = cls._validated_series(
-                        record,
-                        common_max_fe,
-                    )
+                for record, x_values, means, deviations in series_by_algorithm:
                     name = record["algorithm"]["name"]
                     line, = axis.plot(
                         x_values,
@@ -259,20 +282,35 @@ class ConvergencePlotter:
                     if show_std and all(value is not None for value in deviations):
                         lower = [mean - std for mean, std in zip(means, deviations)]
                         upper = [mean + std for mean, std in zip(means, deviations)]
-                        axis.fill_between(
-                            x_values,
-                            lower,
-                            upper,
-                            color=line.get_color(),
-                            alpha=0.16,
-                            linewidth=0,
-                        )
+                        if y_scale == "log" and any(value <= 0 for value in lower):
+                            plot_warnings.append({
+                                "type": "standard_deviation_band_omitted",
+                                "problem": group["problem"]["name"],
+                                "algorithm": name,
+                                "reason": (
+                                    "Mean minus standard deviation contains non-positive "
+                                    "values and cannot be represented on a logarithmic axis."
+                                ),
+                            })
+                        else:
+                            axis.fill_between(
+                                x_values,
+                                lower,
+                                upper,
+                                color=line.get_color(),
+                                alpha=0.16,
+                                linewidth=0,
+                            )
+
+                if y_scale == "log":
+                    axis.set_yscale("log")
 
                 problem_name = group["problem"]["name"]
                 direction_label = "minimize" if group["minmax"] == "min" else "maximize"
                 axis.set_title(f"Convergence Comparison — {problem_name}")
                 axis.set_xlabel("Function Evaluations (FE)")
-                axis.set_ylabel(f"Best-so-far fitness ({direction_label})")
+                scale_label = "log scale" if y_scale == "log" else "linear scale"
+                axis.set_ylabel(f"Best-so-far fitness ({direction_label}, {scale_label})")
                 axis.set_xlim(1, common_max_fe)
                 axis.grid(True, alpha=0.25, linestyle="--")
                 axis.legend(loc="best", frameon=False)
@@ -281,7 +319,7 @@ class ConvergencePlotter:
                     f"{group['problem_id']}|{group['protocol_id']}".encode("utf-8")
                 ).hexdigest()[:10]
                 stem = (
-                    f"convergence_{cls._slug(problem_name)}_{digest}"
+                    f"convergence_{cls._slug(problem_name)}_{digest}_{y_scale}"
                 )
 
                 rendered_group_count += 1
@@ -303,6 +341,7 @@ class ConvergencePlotter:
                             record["algorithm"]["name"] for record in records
                         ],
                         "common_max_fe": common_max_fe,
+                        "y_scale": y_scale,
                     })
             finally:
                 figure.clear()
@@ -312,6 +351,8 @@ class ConvergencePlotter:
             "output_dir": str(destination),
             "files": files,
             "skipped_groups": skipped,
+            "warnings": plot_warnings,
+            "y_scale": y_scale,
             "summary": {
                 "plot_group_count": rendered_group_count,
                 "file_count": len(files),
