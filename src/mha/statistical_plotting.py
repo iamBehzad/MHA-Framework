@@ -66,32 +66,47 @@ class AverageRankPlotter:
         destination = Path(output_dir)
         destination.mkdir(parents=True, exist_ok=True)
 
-        figure_height = max(3.8, 0.62 * len(ordered) + 1.8)
-        figure = Figure(figsize=(9.0, figure_height), constrained_layout=True)
+        figure = Figure(figsize=(9.0, 5.2), constrained_layout=True)
         axis = figure.subplots()
         labels = [names[algorithm_id] for algorithm_id, _ in ordered]
         values = [value for _, value in ordered]
         positions = list(range(len(ordered)))
+        palette = (
+            "#4C78A8", "#F58518", "#54A24B", "#E45756",
+            "#72B7B2", "#B279A2", "#FF9DA6", "#9D755D",
+            "#BAB0AC", "#EECA3B",
+        )
+        colors = [palette[index % len(palette)] for index in positions]
+        bar_width = 0.48
 
-        bars = axis.barh(positions, values, height=0.62)
-        axis.set_yticks(positions, labels=labels)
-        axis.invert_yaxis()
-        axis.set_xlabel("Average rank (lower is better)")
+        bars = axis.bar(
+            positions,
+            values,
+            width=bar_width,
+            color=colors,
+            edgecolor="white",
+            linewidth=0.7,
+        )
+        axis.set_xticks(positions, labels=labels)
+        axis.set_xlabel("Algorithm")
+        axis.set_ylabel("Average rank (lower is better)")
         axis.set_title(
             f"Average Rank Comparison\n"
             f"{len(problem_ids)} complete problems · {prepared.get('statistic', 'fitness statistic')}"
         )
-        axis.set_xlim(0, max(len(algorithm_ids), max(values)) + 0.65)
-        axis.set_xticks(range(1, len(algorithm_ids) + 1))
-        axis.grid(axis="x", alpha=0.25, linestyle="--")
+        axis.set_ylim(0, max(len(algorithm_ids), max(values)) + 0.65)
+        axis.set_yticks(
+            [tick * 0.5 for tick in range(0, 2 * len(algorithm_ids) + 1)]
+        )
+        axis.grid(axis="y", alpha=0.25, linestyle="--")
         axis.set_axisbelow(True)
         for bar, value in zip(bars, values):
             axis.text(
-                value + 0.04,
-                bar.get_y() + bar.get_height() / 2,
+                bar.get_x() + bar.get_width() / 2,
+                value + 0.045,
                 f"{value:.3f}",
-                va="center",
-                ha="left",
+                va="bottom",
+                ha="center",
             )
 
         files = []
