@@ -230,6 +230,22 @@ class AnalysisRunRunner:
                     formats=output_formats,
                     dpi=dpi,
                 )
+                diagnostic_plotting["output_dir"] = self._relative(
+                    diagnostic_plotting["output_dir"], run_dir
+                )
+                for trial_output in diagnostic_plotting.get(
+                    "trial_diagnostics", []
+                ):
+                    for plot in trial_output.get("files", []):
+                        plot["paths"] = [
+                            self._relative(path, run_dir) for path in plot["paths"]
+                        ]
+                for plot in diagnostic_plotting.get(
+                    "single_algorithm_convergence", []
+                ):
+                    plot["paths"] = [
+                        self._relative(path, run_dir) for path in plot["paths"]
+                    ]
                 diagnostic_plot_path = run_dir / "diagnostic_plotting.json"
                 self._write_json(diagnostic_plot_path, diagnostic_plotting)
                 manifest["artifacts"].update({
@@ -238,26 +254,6 @@ class AnalysisRunRunner:
                     ),
                     "diagnostic_plots": diagnostic_plotting,
                 })
-                manifest["artifacts"]["diagnostic_plots"]["output_dir"] = (
-                    self._relative(
-                        diagnostic_plotting["output_dir"], run_dir
-                    )
-                )
-                # Store relative paths in the manifest, while the standalone
-                # diagnostic_plotting.json retains its full local paths.
-                for trial_output in manifest["artifacts"]["diagnostic_plots"].get(
-                    "trial_diagnostics", []
-                ):
-                    for plot in trial_output.get("files", []):
-                        plot["paths"] = [
-                            self._relative(path, run_dir) for path in plot["paths"]
-                        ]
-                for plot in manifest["artifacts"]["diagnostic_plots"].get(
-                    "single_algorithm_convergence", []
-                ):
-                    plot["paths"] = [
-                        self._relative(path, run_dir) for path in plot["paths"]
-                    ]
                 manifest["summary"]["diagnostic_plots"] = (
                     diagnostic_plotting.get("summary", {})
                 )
