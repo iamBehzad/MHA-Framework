@@ -181,7 +181,7 @@ class AnalysisRunRunner:
                     "count": len(plotting["skipped_groups"]),
                     "message": "Some problem/protocol groups were not eligible for comparative plots.",
                 })
-            if plotting.get("summary", {}).get("rendered_group_count", 0) == 0:
+            if plotting.get("summary", {}).get("plot_group_count", 0) == 0:
                 manifest["warnings"].append({
                     "type": "convergence_plot_not_available",
                     "count": 0,
