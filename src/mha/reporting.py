@@ -13,11 +13,12 @@ from mha.aggregation import ResultAggregator
 
 
 class ConvergenceAnalyzer:
-    """Analyze FE-based convergence curves from an audited campaign.
+    """Analyze FE-based convergence curves from a loaded campaign.
 
-    Only successful Trials from Experiments with a complete audit and no
-    loading errors are eligible. Aggregated curves are restricted to the
-    common FE support shared by every eligible Trial in a group.
+    Successful, audit-approved Trials are eligible even when their parent
+    Experiment is incomplete or has unrelated loading errors. Aggregated
+    curves are restricted to the common FE support shared by every eligible
+    Trial in a group.
     """
 
     @staticmethod
