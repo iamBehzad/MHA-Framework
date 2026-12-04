@@ -19,7 +19,7 @@ from mha.reporting import ConvergenceAnalyzer
 class AnalysisRunRunner:
     """Run campaign analysis and persist outputs separately from raw data."""
 
-    RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\\Z")
+    RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 
     def __init__(
         self,
@@ -59,7 +59,7 @@ class AnalysisRunRunner:
             with tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",
-                newline="\\n",
+                newline="\n",
                 dir=path.parent,
                 prefix=f".{path.name}.",
                 suffix=".tmp",
@@ -73,7 +73,7 @@ class AnalysisRunRunner:
                     indent=2,
                     allow_nan=False,
                 )
-                stream.write("\\n")
+                stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary_path, path)
