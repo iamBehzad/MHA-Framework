@@ -246,6 +246,9 @@ class DiagnosticRecorder:
         self._population_events_seen += 1
         if identity_error and self._trajectory_unavailable_reason is None:
             self._trajectory_unavailable_reason = identity_error
+            # Do not expose a partial trajectory as if it were complete.
+            self._agent_trajectory.clear()
+            self._seen_agent_ids.clear()
 
         if not (
             self.config.population_fitness or self.config.agent_trajectory
@@ -301,6 +304,7 @@ class DiagnosticRecorder:
         return {
             "optimization_diagnostics": {
                 "schema_version": self.SCHEMA_VERSION,
+                "minmax": self.minmax,
                 "requested": {
                     "search_history": self.config.search_history,
                     "population_fitness": self.config.population_fitness,
