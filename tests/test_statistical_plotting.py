@@ -266,7 +266,11 @@ def test_box_plot_exports_svg_and_png_from_trial_values(tmp_path):
         "problem_count": 2,
         "group_count": 4,
         "successful_trial_count": 12,
-        "file_count": 2,
+        "page_count": 1,
+        "page_file_count": 2,
+        "individual_plot_count": 4,
+        "pdf_page_count": 1,
+        "file_count": 7,
     }
     assert [item["algorithm_name"] for item in result["algorithm_order"]] == [
         "Algorithm A", "Algorithm B"
@@ -276,7 +280,10 @@ def test_box_plot_exports_svg_and_png_from_trial_values(tmp_path):
     ]
     assert result["group_summaries"][0]["median"] == 2.0
     assert {item["format"] for item in result["files"]} == {"svg", "png"}
-    assert all(Path(item["path"]).is_file() for item in result["files"])
+    assert len(result["individual_files"]) == 4
+    assert result["pdf_file"]["page_count"] == 1
+    assert Path(result["pdf_file"]["path"]).is_file()
+    assert all(Path(item["path"]).is_file() for item in result["files"] + result["individual_files"])
     assert "do not establish statistical significance" in result["interpretation"]
 
 
@@ -303,3 +310,53 @@ def test_box_plot_rejects_non_finite_trial_fitness(tmp_path):
 def test_box_plot_validates_formats(tmp_path, formats):
     with pytest.raises((TypeError, ValueError)):
         BoxPlotter.plot(make_trial_fitness_data(), tmp_path, formats=formats)
+
+
+
+def test_box_plot_paginates_many_benchmarks_and_exports_multipage_pdf(tmp_path):
+    data = make_trial_fitness_data()
+    base_records = data["records"]
+    expanded = []
+    for index in range(14):
+        problem_id = f"problem_{index + 1:02d}"
+        problem = {
+            "name": f"Problem {index + 1}",
+            "objective": f"Objective{index + 1}",
+            "dimension": 10,
+            "minmax": "min",
+        }
+        for record in base_records[:2]:
+            expanded.append({
+                **record,
+                "problem_id": problem_id,
+                "problem": problem,
+                "values": [value + index for value in record["values"]],
+            })
+    data["records"] = expanded
+
+    result = BoxPlotter.plot(
+        data,
+        tmp_path,
+        problems_per_page=6,
+        include_individual=False,
+    )
+
+    assert result["pagination"]["page_count"] == 3
+    assert [len(page) for page in result["pagination"]["page_problem_ids"]] == [6, 6, 2]
+    assert result["summary"]["page_file_count"] == 6
+    assert result["summary"]["pdf_page_count"] == 3
+    assert result["summary"]["individual_plot_count"] == 0
+    assert result["pdf_file"]["page_count"] == 3
+    assert Path(result["pdf_file"]["path"]).is_file()
+    assert len(result["files"]) == 6
+    assert all(Path(item["path"]).is_file() for item in result["files"])
+
+
+@pytest.mark.parametrize("problems_per_page", [0, -1, 1.5, True])
+def test_box_plot_validates_problems_per_page(tmp_path, problems_per_page):
+    with pytest.raises(ValueError, match="problems_per_page"):
+        BoxPlotter.plot(
+            make_trial_fitness_data(),
+            tmp_path,
+            problems_per_page=problems_per_page,
+        )
