@@ -1704,7 +1704,9 @@ class PairwiseStatisticalComparisonPlotter:
         axis.set_xlim(-0.5, len(ordered_ids) - 0.5)
         axis.set_ylim(len(ordered_ids) - 0.5, -0.5)
         axis.set_aspect("equal")
-        axis.axis("off")
+        for spine in axis.spines.values():
+            spine.set_visible(False)
+        axis.tick_params(axis="both", length=0)
 
         from matplotlib.patches import Rectangle
 
