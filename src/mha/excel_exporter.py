@@ -474,6 +474,7 @@ class ExcelExporter:
         """Paired raw-trial Wilcoxon tests against ARDE, corrected per problem."""
         experiments = campaign.get("experiments", [])
         grouped: dict[str, dict[str, dict[int, float]]] = {}
+        expected_seeds: dict[tuple[str, str], set[int]] = {}
         directions: dict[str, str] = {}
         algorithm_names: set[str] = set()
 
@@ -488,6 +489,8 @@ class ExcelExporter:
             algorithm_names.add(algorithm)
             directions[problem] = str(problem_meta.get("minmax") or "min").lower()
             bucket = grouped.setdefault(problem, {}).setdefault(algorithm, {})
+            protocol = metadata.get("trials") or {}
+            expected_seeds[(problem, algorithm)] = set(protocol.get("seeds") or [])
             for trial in experiment.get("trials", []):
                 identity = trial.get("identity") or {}
                 execution = trial.get("execution") or {}
@@ -527,7 +530,15 @@ class ExcelExporter:
                 if reference not in grouped[problem] or other not in grouped[problem]:
                     status, reason = "not_available", "algorithm trial data missing"
                 elif left_seeds != right_seeds:
-                    status, reason = "not_available", "seed sets do not match"
+                    status, reason = "not_available", "successful seed sets do not match"
+                elif (
+                    left_seeds != expected_seeds.get((problem, reference), set())
+                    or right_seeds != expected_seeds.get((problem, other), set())
+                ):
+                    status, reason = "not_available", "one or more expected trials are missing or unsuccessful"
+                elif expected_seeds.get((problem, reference), set())
+                    != expected_seeds.get((problem, other), set()):
+                    status, reason = "not_available", "configured seed sets do not match"
                 elif len(common) < 2:
                     status, reason = "not_available", "fewer than two paired successful trials"
                 elif any(
@@ -615,16 +626,17 @@ class ExcelExporter:
 
             algorithms = comparison.get("algorithms") or {}
             problem_meta = comparison.get("problems") or {}
-            matrix = comparison.get("fitness_matrix") or {}
+            matrix = comparison.get("complete_matrix") or {}
             accum = {key: [] for key in algorithms}
             for problem_id, values in matrix.items():
                 direction = (problem_meta.get(problem_id) or {}).get("minmax", "min")
+                algorithm_ids = sorted(algorithms)
                 ordered = [
                     -values[key] if direction == "max" else values[key]
-                    for key in sorted(algorithms)
+                    for key in algorithm_ids
                 ]
                 ranks = rankdata(ordered, method="average")
-                for key, rank in zip(sorted(algorithms), ranks):
+                for key, rank in zip(algorithm_ids, ranks):
                     accum[key].append(float(rank))
             rank_items = [
                 {"algorithm_id": key, "average_rank": sum(values) / len(values)}
