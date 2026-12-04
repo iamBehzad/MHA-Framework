@@ -49,13 +49,6 @@ def test_analysis_run_persists_manifest_and_convergence_json(
     monkeypatch,
 ):
     engine = FakeEngine()
-    plot_dir = tmp_path / "plots"
-    plot_dir.mkdir()
-    svg_path = plot_dir / "convergence.svg"
-    png_path = plot_dir / "convergence.png"
-    svg_path.write_text("<svg/>", encoding="utf-8")
-    png_path.write_bytes(b"png")
-
     def fake_plot_campaign(
         convergence,
         output_dir,
@@ -69,6 +62,12 @@ def test_analysis_run_persists_manifest_and_convergence_json(
         assert formats == ("svg", "png")
         assert show_std is True
         assert dpi == 300
+        plot_dir = Path(output_dir)
+        plot_dir.mkdir(parents=True, exist_ok=True)
+        svg_path = plot_dir / "convergence.svg"
+        png_path = plot_dir / "convergence.png"
+        svg_path.write_text("<svg/>", encoding="utf-8")
+        png_path.write_bytes(b"png")
         return {
             "files": [
                 {"path": str(svg_path), "format": "svg"},
