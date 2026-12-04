@@ -427,6 +427,12 @@ def make_pairwise_analysis():
     }
 
 
+def test_pairwise_inferential_screening_floor_scales_with_pair_count():
+    assert PairwiseStatisticalComparisonPlotter._minimum_inferential_blocks(
+        algorithm_count=4, alpha=0.05
+    ) == 8
+
+
 def test_pairwise_plot_uses_descriptive_mode_for_three_problems(tmp_path):
     result = PairwiseStatisticalComparisonPlotter.plot(
         make_prepared(), make_pairwise_analysis(), tmp_path, formats=("svg",)
