@@ -386,3 +386,91 @@ def test_box_plot_shortens_long_problem_ids_in_individual_filenames(tmp_path):
     assert individual_path.is_file()
     assert len(individual_path.name) <= 120
     assert result["individual_files"][0]["problem_id"] == long_problem_id
+
+
+
+from mha.statistical_plotting import PairwiseStatisticalComparisonPlotter
+
+
+def make_pairwise_analysis():
+    return {
+        "wilcoxon": {
+            "status": "available",
+            "test": "wilcoxon_signed_rank",
+            "alpha": 0.05,
+            "holm": {"method": "holm"},
+            "comparison_count": 3,
+            "comparisons": {},
+        },
+        "pairwise_win_tie_loss": {
+            "status": "available",
+            "unit": "problem",
+            "comparison_count": 3,
+            "comparisons": {
+                "algo_a__vs__algo_b": {
+                    "algorithm_a": "algo_a", "algorithm_b": "algo_b",
+                    "algorithm_a_wins": 2, "ties": 0, "algorithm_b_wins": 1,
+                    "problem_count": 3,
+                },
+                "algo_a__vs__algo_c": {
+                    "algorithm_a": "algo_a", "algorithm_b": "algo_c",
+                    "algorithm_a_wins": 3, "ties": 0, "algorithm_b_wins": 0,
+                    "problem_count": 3,
+                },
+                "algo_b__vs__algo_c": {
+                    "algorithm_a": "algo_b", "algorithm_b": "algo_c",
+                    "algorithm_a_wins": 3, "ties": 0, "algorithm_b_wins": 0,
+                    "problem_count": 3,
+                },
+            },
+        },
+    }
+
+
+def test_pairwise_plot_uses_descriptive_mode_for_three_problems(tmp_path):
+    result = PairwiseStatisticalComparisonPlotter.plot(
+        make_prepared(), make_pairwise_analysis(), tmp_path, formats=("svg",)
+    )
+
+    assert result["mode"] == "descriptive"
+    assert result["summary"]["complete_problem_count"] == 3
+    assert result["summary"]["pairwise_comparison_count"] == 3
+    assert result["summary"]["inferential_status"] == "suppressed_low_problem_count"
+    assert result["summary"]["minimum_inferential_problem_count"] == 8
+    assert all(
+        cell["kind"] not in {"wilcoxon_holm", "p_value"}
+        for row in result["matrix"] for cell in row
+    )
+    assert result["matrix"][0][1]["kind"] == "median_rank_difference"
+    assert result["matrix"][1][0]["kind"] == "win_tie_loss"
+    assert result["files"][0]["format"] == "svg"
+    assert Path(result["files"][0]["path"]).is_file()
+    assert "No p-values" in result["interpretation"]
+
+
+def test_pairwise_plot_descriptive_mode_does_not_require_wilcoxon(tmp_path):
+    analysis = make_pairwise_analysis()
+    analysis["wilcoxon"] = {
+        "status": "not_available",
+        "reason": "Too few benchmark problems for inference.",
+    }
+
+    result = PairwiseStatisticalComparisonPlotter.plot(
+        make_prepared(), analysis, tmp_path, formats=("png",)
+    )
+
+    assert result["mode"] == "descriptive"
+    assert result["summary"]["status"] == "available"
+    assert Path(result["files"][0]["path"]).is_file()
+
+
+def test_pairwise_plot_rejects_inconsistent_descriptive_counts(tmp_path):
+    analysis = make_pairwise_analysis()
+    analysis["pairwise_win_tie_loss"]["comparisons"][
+        "algo_a__vs__algo_b"
+    ]["algorithm_a_wins"] = 99
+
+    with pytest.raises(ValueError, match="Invalid win/tie/loss counts"):
+        PairwiseStatisticalComparisonPlotter.plot(
+            make_prepared(), analysis, tmp_path, formats=("svg",)
+        )
