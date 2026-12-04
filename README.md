@@ -91,6 +91,7 @@ from mha.analysis_runs import AnalysisRunRunner
 result = AnalysisRunRunner(root_dir="results").run_campaign(
     "your_campaign_id",
     include_diagnostic_plots=True,
+    diagnostic_algorithm="ARDE",  # proposed algorithm; baseline diagnostics are excluded
 )
 ```
 
