@@ -470,6 +470,35 @@ def test_analysis_run_persists_average_rank_artifacts(
     )
     statistical_result = {
         "friedman": {"status": "available", "significant": True, "p_value": 0.04},
+        "wilcoxon": {
+            "status": "available",
+            "alpha": 0.05,
+            "comparison_count": 1,
+            "comparisons": {
+                "a__vs__b": {
+                    "algorithm_a": "a",
+                    "algorithm_b": "b",
+                    "p_value": 0.04,
+                    "holm_adjusted_p_value": 0.04,
+                    "significant_holm": True,
+                }
+            },
+        },
+        "pairwise_win_tie_loss": {
+            "status": "available",
+            "unit": "problem",
+            "comparison_count": 1,
+            "comparisons": {
+                "a__vs__b": {
+                    "algorithm_a": "a",
+                    "algorithm_b": "b",
+                    "algorithm_a_wins": 1,
+                    "ties": 0,
+                    "algorithm_b_wins": 1,
+                    "problem_count": 2,
+                }
+            },
+        },
         "nemenyi": {"status": "available"},
         "critical_difference_diagram": {"status": "available", "reason": None},
     }
@@ -501,6 +530,34 @@ def test_analysis_run_persists_average_rank_artifacts(
         fake_cd_plot,
     )
 
+    def fake_pairwise_plot(value, analysis, output_dir, *, formats, dpi):
+        assert value == prepared
+        assert analysis == statistical_result
+        assert formats == ("svg", "png")
+        output = Path(output_dir)
+        assert output.as_posix().endswith(
+            "plots/pairwise_statistical_comparison/overview"
+        )
+        output.mkdir(parents=True, exist_ok=True)
+        svg_path = output / "pairwise_statistical_comparison.svg"
+        svg_path.write_text("<svg/>", encoding="utf-8")
+        return {
+            "files": [{"path": str(svg_path), "format": "svg"}],
+            "summary": {
+                "algorithm_count": 2,
+                "complete_problem_count": 2,
+                "pairwise_comparison_count": 1,
+                "holm_significant_pair_count": 1,
+                "file_count": 1,
+                "status": "available",
+            },
+        }
+
+    monkeypatch.setattr(
+        "mha.analysis_runs.PairwiseStatisticalComparisonPlotter.plot",
+        fake_pairwise_plot,
+    )
+
     result = AnalysisRunRunner(
         analysis_root_dir=tmp_path / "analysis_runs",
         engine=FakeEngine(),
@@ -508,7 +565,7 @@ def test_analysis_run_persists_average_rank_artifacts(
 
     manifest = result["manifest"]
     assert manifest["configuration"]["analyses"] == [
-        "convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot"
+        "convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison"
     ]
     assert manifest["configuration"]["comparison_statistic"] == "mean_fitness"
     assert manifest["summary"]["average_rank"]["status"] == "available"
@@ -548,6 +605,14 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert manifest["artifacts"]["violin_plot_pdf"]["path"] == (
         "plots/violin_plot/report/violin_plot.pdf"
     )
+    assert manifest["summary"]["pairwise_statistical_comparison"]["status"] == "available"
+    assert manifest["artifacts"]["pairwise_statistical_comparison_data"] == (
+        "pairwise_statistical_comparison.json"
+    )
+    assert manifest["artifacts"]["pairwise_statistical_comparison_plots"][0]["path"] == (
+        "plots/pairwise_statistical_comparison/overview/"
+        "pairwise_statistical_comparison.svg"
+    )
     assert manifest["summary"]["critical_difference"]["status"] == "available"
     assert manifest["artifacts"]["statistical_analysis_data"] == (
         "statistical_analysis.json"
@@ -569,6 +634,7 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert (run_dir / "violin_plot.json").is_file()
     assert (run_dir / "statistical_analysis.json").is_file()
     assert (run_dir / "critical_difference_diagram.json").is_file()
+    assert (run_dir / "pairwise_statistical_comparison.json").is_file()
 
 
 def test_analysis_run_warns_when_average_rank_is_not_available(
