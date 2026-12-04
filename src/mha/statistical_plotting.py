@@ -986,3 +986,489 @@ class BoxPlotter:
                 "are descriptive and do not establish statistical significance."
             ),
         }
+
+
+
+class ViolinPlotter(BoxPlotter):
+    """Render paginated and per-problem violin plots from raw Trial fitness values.
+
+    Non-degenerate groups use a Gaussian KDE. Constant or single-observation
+    groups are rendered as compact horizontal marks because a KDE is undefined
+    for zero-variance samples.
+    """
+
+    @classmethod
+    def _render_problem(
+        cls,
+        axis: Any,
+        problem_id: str,
+        *,
+        algorithms: dict[str, dict[str, Any]],
+        problems: dict[str, dict[str, Any]],
+        groups: dict[tuple[str, str], list[float]],
+        algorithm_ids: list[str],
+        algorithm_names: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        available_ids = [
+            algorithm_id for algorithm_id in algorithm_ids
+            if (algorithm_id, problem_id) in groups
+        ]
+        if not available_ids:
+            axis.set_visible(False)
+            return []
+
+        positions = list(range(1, len(available_ids) + 1))
+        variable_positions = []
+        variable_data = []
+        degenerate = []
+        for position, algorithm_id in zip(positions, available_ids):
+            values = np.asarray(groups[(algorithm_id, problem_id)], dtype=float)
+            if values.size >= 2 and float(np.ptp(values)) > (
+                np.finfo(float).eps * max(1.0, float(np.max(np.abs(values))))
+            ):
+                variable_positions.append(position)
+                variable_data.append(values)
+            else:
+                degenerate.append((position, float(values[0])))
+
+        if variable_data:
+            quantiles = [[0.25, 0.75] for _ in variable_data]
+            violin = axis.violinplot(
+                variable_data,
+                positions=variable_positions,
+                widths=0.72,
+                showmeans=True,
+                showmedians=True,
+                showextrema=True,
+                quantiles=quantiles,
+            )
+            variable_algorithm_ids = [
+                algorithm_id for algorithm_id in available_ids
+                if (algorithm_id, problem_id) in groups
+                and len(groups[(algorithm_id, problem_id)]) >= 2
+                and float(np.ptp(groups[(algorithm_id, problem_id)])) > (
+                    np.finfo(float).eps
+                    * max(1.0, float(np.max(np.abs(groups[(algorithm_id, problem_id)]))))
+                )
+            ]
+            for body, algorithm_id in zip(violin["bodies"], variable_algorithm_ids):
+                body.set_facecolor(
+                    cls.PALETTE[algorithm_ids.index(algorithm_id) % len(cls.PALETTE)]
+                )
+                body.set_edgecolor("#444444")
+                body.set_alpha(0.72)
+                body.set_linewidth(0.8)
+            for key in ("cmeans", "cmedians", "cmins", "cmaxes", "cbars", "cquantiles"):
+                artist = violin.get(key)
+                if artist is not None:
+                    artist.set_color("#333333")
+                    artist.set_linewidth(1.0)
+
+        for position, value in degenerate:
+            axis.plot(
+                [position - 0.13, position + 0.13],
+                [value, value],
+                color="#333333",
+                linewidth=5.0,
+                solid_capstyle="round",
+                zorder=4,
+            )
+            axis.scatter(
+                [position],
+                [value],
+                marker="D",
+                s=24,
+                color="#222222",
+                edgecolor="white",
+                linewidth=0.5,
+                zorder=5,
+            )
+
+        labels = [
+            f"{algorithm_names[algorithm_id]}\\n(n={len(groups[(algorithm_id, problem_id)])})"
+            for algorithm_id in available_ids
+        ]
+        axis.set_xticks(positions, labels=labels)
+        problem = problems[problem_id]
+        objective = problem.get("objective")
+        dimension = problem.get("dimension")
+        problem_label = (
+            f"{objective} ({dimension}D)"
+            if isinstance(objective, str) and objective.strip()
+            and isinstance(dimension, int) and not isinstance(dimension, bool)
+            else str(problem.get("name", problem_id))
+        )
+        direction = (
+            "lower is better" if problem["minmax"] == "min"
+            else "higher is better"
+        )
+        axis.set_title(problem_label)
+        axis.set_ylabel(f"Best fitness ({direction})")
+        axis.set_xlabel("Algorithm")
+        axis.grid(axis="y", alpha=0.25, linestyle="--")
+        axis.set_axisbelow(True)
+        axis.tick_params(axis="x", labelrotation=15)
+
+        summaries = []
+        for algorithm_id in available_ids:
+            values = np.asarray(groups[(algorithm_id, problem_id)], dtype=float)
+            q1, median, q3 = np.percentile(values, [25, 50, 75], method="linear")
+            summaries.append({
+                "algorithm_id": algorithm_id,
+                "algorithm_name": algorithm_names[algorithm_id],
+                "problem_id": problem_id,
+                "problem_name": problem.get("name", problem_id),
+                "trial_count": int(values.size),
+                "minimum": float(values.min()),
+                "q1": float(q1),
+                "median": float(median),
+                "q3": float(q3),
+                "maximum": float(values.max()),
+                "mean": float(values.mean()),
+                "standard_deviation": float(values.std(ddof=1)) if values.size > 1 else 0.0,
+                "density_status": (
+                    "available"
+                    if values.size >= 2 and float(np.ptp(values)) > (
+                        np.finfo(float).eps * max(1.0, float(np.max(np.abs(values))))
+                    )
+                    else "degenerate"
+                ),
+            })
+        return summaries
+
+    @classmethod
+    def _make_figure(
+        cls,
+        problem_ids: list[str],
+        *,
+        page_number: int,
+        page_count: int,
+        campaign_id: str,
+        algorithms: dict[str, dict[str, Any]],
+        problems: dict[str, dict[str, Any]],
+        groups: dict[tuple[str, str], list[float]],
+        algorithm_ids: list[str],
+        algorithm_names: dict[str, str],
+        total_trial_count: int,
+        single_problem: bool = False,
+    ) -> tuple[Figure, list[dict[str, Any]]]:
+        if single_problem:
+            ncols, nrows = 1, 1
+            figure_size = (7.0, 5.2)
+        else:
+            ncols = min(3, len(problem_ids))
+            nrows = int(math.ceil(len(problem_ids) / ncols))
+            figure_size = (5.2 * ncols, 4.7 * nrows)
+
+        figure = Figure(figsize=figure_size, constrained_layout=True)
+        axes = figure.subplots(nrows, ncols, squeeze=False)
+        summaries = []
+        for problem_index, problem_id in enumerate(problem_ids):
+            axis = axes[problem_index // ncols][problem_index % ncols]
+            summaries.extend(cls._render_problem(
+                axis,
+                problem_id,
+                algorithms=algorithms,
+                problems=problems,
+                groups=groups,
+                algorithm_ids=algorithm_ids,
+                algorithm_names=algorithm_names,
+            ))
+
+        for unused_index in range(len(problem_ids), nrows * ncols):
+            axes[unused_index // ncols][unused_index % ncols].set_visible(False)
+
+        title_lines = [
+            "Final Fitness Distribution Across Trials",
+            f"{len(problem_ids)} benchmark problem(s) · {total_trial_count} successful Trials",
+            "Violin: KDE density · inner lines: quartiles · center: median · diamond: mean",
+            "Constant/single-value groups are shown as compact marks",
+        ]
+        if page_count > 1 and not single_problem:
+            title_lines.insert(1, f"Page {page_number} of {page_count}")
+        if single_problem:
+            title_lines.insert(
+                1,
+                f"Benchmark: {problems[problem_ids[0]].get('name', problem_ids[0])}",
+            )
+        figure.suptitle("\\n".join(title_lines), fontsize=12)
+        return figure, summaries
+
+    @classmethod
+    def plot(
+        cls,
+        fitness_data: dict[str, Any],
+        output_dir: str | Path,
+        *,
+        formats: Iterable[str] = ("svg", "png"),
+        dpi: int = 300,
+        problems_per_page: int = BoxPlotter.DEFAULT_PROBLEMS_PER_PAGE,
+        include_individual: bool = True,
+        include_pdf: bool = True,
+    ) -> dict[str, Any]:
+        # Reuse BoxPlotter's strict input contract and grouping semantics, while
+        # rendering a separate violin representation into its own directories.
+        if not isinstance(fitness_data, dict):
+            raise TypeError("fitness_data must be a dictionary.")
+        if isinstance(formats, str):
+            raise TypeError("formats must be an iterable of format names.")
+        try:
+            output_formats = tuple(formats)
+        except TypeError as exc:
+            raise TypeError("formats must be an iterable of format names.") from exc
+        if not output_formats or any(
+            not isinstance(item, str) or item.lower() not in cls.SUPPORTED_FORMATS
+            for item in output_formats
+        ):
+            raise ValueError("formats must contain only 'svg' and/or 'png'.")
+        output_formats = tuple(item.lower() for item in output_formats)
+        if len(set(output_formats)) != len(output_formats):
+            raise ValueError("formats must not contain duplicates.")
+        if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi < 1:
+            raise ValueError("dpi must be a positive integer.")
+        if (
+            isinstance(problems_per_page, bool)
+            or not isinstance(problems_per_page, int)
+            or problems_per_page < 1
+        ):
+            raise ValueError("problems_per_page must be a positive integer.")
+        if not isinstance(include_individual, bool) or not isinstance(include_pdf, bool):
+            raise TypeError("include_individual and include_pdf must be booleans.")
+
+        campaign_id = fitness_data.get("campaign_id")
+        if not isinstance(campaign_id, str) or not campaign_id.strip():
+            raise ValueError("fitness_data.campaign_id must be a non-empty string.")
+        records = fitness_data.get("records")
+        if not isinstance(records, list) or not records:
+            raise ValueError("At least one Trial fitness group is required.")
+
+        algorithms: dict[str, dict[str, Any]] = {}
+        problems: dict[str, dict[str, Any]] = {}
+        groups: dict[tuple[str, str], list[float]] = {}
+        for index, record in enumerate(records):
+            if not isinstance(record, dict):
+                raise ValueError(f"fitness_data.records[{index}] must be a dictionary.")
+            algorithm_id = record.get("algorithm_id")
+            problem_id = record.get("problem_id")
+            algorithm = record.get("algorithm")
+            problem = record.get("problem")
+            values = record.get("values")
+            if not isinstance(algorithm_id, str) or not algorithm_id.strip():
+                raise ValueError(f"Record {index} has an invalid algorithm_id.")
+            if not isinstance(problem_id, str) or not problem_id.strip():
+                raise ValueError(f"Record {index} has an invalid problem_id.")
+            if not isinstance(algorithm, dict) or not isinstance(problem, dict):
+                raise ValueError(f"Record {index} must include algorithm and problem metadata.")
+            if not isinstance(values, list) or not values:
+                raise ValueError(f"Record {index} must contain at least one fitness value.")
+            if problem.get("minmax") not in ("min", "max"):
+                raise ValueError(f"Record {index} has an invalid problem minmax direction.")
+            normalized_values = []
+            for value in values:
+                if (
+                    isinstance(value, bool) or not isinstance(value, Real)
+                    or not math.isfinite(float(value))
+                ):
+                    raise ValueError(f"Record {index} contains a non-finite fitness value.")
+                normalized_values.append(float(value))
+            if algorithm_id in algorithms and algorithms[algorithm_id] != algorithm:
+                raise ValueError(f"Inconsistent algorithm metadata for {algorithm_id!r}.")
+            if problem_id in problems and problems[problem_id] != problem:
+                raise ValueError(f"Inconsistent problem metadata for {problem_id!r}.")
+            key = (algorithm_id, problem_id)
+            if key in groups:
+                raise ValueError(
+                    "Duplicate Trial fitness group for "
+                    f"algorithm_id={algorithm_id!r}, problem_id={problem_id!r}."
+                )
+            algorithms[algorithm_id] = algorithm
+            problems[problem_id] = problem
+            groups[key] = normalized_values
+
+        if len(algorithms) < 2:
+            raise ValueError("At least two algorithms are required for a comparison violin plot.")
+
+        algorithm_ids = sorted(
+            algorithms,
+            key=lambda item: (str(algorithms[item].get("name", item)).casefold(), item),
+        )
+        problem_ids = list(dict.fromkeys(record["problem_id"] for record in records))
+        algorithm_names = {
+            item: (
+                algorithms[item].get("name")
+                if isinstance(algorithms[item].get("name"), str)
+                and algorithms[item].get("name").strip()
+                else item
+            )
+            for item in algorithm_ids
+        }
+        total_trials = sum(len(values) for values in groups.values())
+        page_problem_ids = [
+            problem_ids[index:index + problems_per_page]
+            for index in range(0, len(problem_ids), problems_per_page)
+        ]
+
+        destination = Path(output_dir)
+        overview_dir = destination / "overview"
+        individual_dir = destination / "individual"
+        report_dir = destination / "report"
+        overview_dir.mkdir(parents=True, exist_ok=True)
+        if include_individual:
+            individual_dir.mkdir(parents=True, exist_ok=True)
+        if include_pdf:
+            report_dir.mkdir(parents=True, exist_ok=True)
+
+        safe_campaign = "".join(
+            char if char.isalnum() or char in "-_" else "_"
+            for char in campaign_id
+        ).strip("_") or "campaign"
+        page_files = []
+        individual_files = []
+        group_summaries = []
+        pdf_path = report_dir / f"violin_plot_{safe_campaign}.pdf" if include_pdf else None
+
+        from matplotlib.backends.backend_pdf import PdfPages
+
+        pdf_context = PdfPages(pdf_path) if pdf_path is not None else None
+        try:
+            for page_index, page_ids in enumerate(page_problem_ids, start=1):
+                figure, page_summaries = cls._make_figure(
+                    page_ids,
+                    page_number=page_index,
+                    page_count=len(page_problem_ids),
+                    campaign_id=campaign_id,
+                    algorithms=algorithms,
+                    problems=problems,
+                    groups=groups,
+                    algorithm_ids=algorithm_ids,
+                    algorithm_names=algorithm_names,
+                    total_trial_count=total_trials,
+                )
+                group_summaries.extend(page_summaries)
+                try:
+                    if pdf_context is not None:
+                        pdf_context.savefig(figure, dpi=dpi, bbox_inches="tight")
+                    for output_format in output_formats:
+                        suffix = f"_page_{page_index:02d}" if len(page_problem_ids) > 1 else ""
+                        path = overview_dir / f"violin_plot_{safe_campaign}{suffix}.{output_format}"
+                        figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+                        page_files.append({
+                            "format": output_format,
+                            "path": str(path),
+                            "page": page_index,
+                            "problem_ids": page_ids,
+                            "algorithm_count": len(algorithms),
+                            "problem_count": len(page_ids),
+                        })
+                finally:
+                    figure.clear()
+
+            if include_individual:
+                for problem_index, problem_id in enumerate(problem_ids, start=1):
+                    figure, _ = cls._make_figure(
+                        [problem_id],
+                        page_number=problem_index,
+                        page_count=len(problem_ids),
+                        campaign_id=campaign_id,
+                        algorithms=algorithms,
+                        problems=problems,
+                        groups=groups,
+                        algorithm_ids=algorithm_ids,
+                        algorithm_names=algorithm_names,
+                        total_trial_count=sum(
+                            len(values) for (algorithm_id, current_problem), values in groups.items()
+                            if current_problem == problem_id
+                        ),
+                        single_problem=True,
+                    )
+                    problem_slug = "".join(
+                        char if char.isalnum() or char in "-_" else "_"
+                        for char in str(problem_id)
+                    ).strip("_")
+                    problem_digest = hashlib.sha256(
+                        str(problem_id).encode("utf-8")
+                    ).hexdigest()[:10]
+                    safe_problem = (
+                        f"{problem_slug[:48]}_{problem_digest}"
+                        if problem_slug else f"problem_{problem_index:02d}_{problem_digest}"
+                    )
+                    try:
+                        for output_format in output_formats:
+                            path = individual_dir / (
+                                f"violin_plot_{safe_campaign}_problem_{problem_index:03d}_"
+                                f"{safe_problem}.{output_format}"
+                            )
+                            figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+                            individual_files.append({
+                                "format": output_format,
+                                "path": str(path),
+                                "problem_id": problem_id,
+                                "problem_count": 1,
+                                "algorithm_count": len(algorithms),
+                            })
+                    finally:
+                        figure.clear()
+        finally:
+            if pdf_context is not None:
+                pdf_context.close()
+
+        all_files = page_files + individual_files
+        if pdf_path is not None:
+            all_files.append({
+                "format": "pdf",
+                "path": str(pdf_path),
+                "page_count": len(page_problem_ids),
+            })
+
+        return {
+            "campaign_id": campaign_id,
+            "algorithm_order": [
+                {"algorithm_id": item, "algorithm_name": algorithm_names[item]}
+                for item in algorithm_ids
+            ],
+            "problem_order": [
+                {
+                    "problem_id": item,
+                    "problem_name": problems[item].get("name", item),
+                    "objective": problems[item].get("objective"),
+                    "dimension": problems[item].get("dimension"),
+                    "minmax": problems[item]["minmax"],
+                }
+                for item in problem_ids
+            ],
+            "group_summaries": group_summaries,
+            "files": page_files,
+            "individual_files": individual_files,
+            "pdf_file": (
+                {"format": "pdf", "path": str(pdf_path), "page_count": len(page_problem_ids)}
+                if pdf_path is not None else None
+            ),
+            "pagination": {
+                "problems_per_page": problems_per_page,
+                "page_count": len(page_problem_ids),
+                "page_problem_ids": page_problem_ids,
+            },
+            "summary": {
+                "algorithm_count": len(algorithms),
+                "problem_count": len(problem_ids),
+                "group_count": len(group_summaries),
+                "successful_trial_count": total_trials,
+                "page_count": len(page_problem_ids),
+                "page_file_count": len(page_files),
+                "individual_plot_count": len(individual_files),
+                "pdf_page_count": len(page_problem_ids) if pdf_path is not None else 0,
+                "file_count": len(all_files),
+                "degenerate_group_count": sum(
+                    item["density_status"] == "degenerate" for item in group_summaries
+                ),
+            },
+            "interpretation": (
+                "Violin width represents estimated kernel density; inner lines show "
+                "the first and third quartiles, the central line shows the median, "
+                "and the diamond shows the mean. Constant or single-observation groups "
+                "are rendered as compact marks because a density estimate is not "
+                "defined for them. Only successful, audit-approved Trial best_fitness "
+                "values are included. Distributions are descriptive and do not "
+                "establish statistical significance."
+            ),
+        }
