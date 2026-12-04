@@ -1052,6 +1052,34 @@ def test_critical_difference_diagram_rejects_modified_average_ranks():
         )
 
 
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "standard_error",
+        "q_critical",
+        "critical_difference",
+    ],
+)
+def test_critical_difference_diagram_rejects_modified_nemenyi_values(
+    field_name,
+):
+    prepared = make_prepared_for_pairwise_tests()
+
+    nemenyi_result = StatisticalAnalyzer.nemenyi(prepared)
+
+    nemenyi_result[field_name] += 0.1
+
+    with pytest.raises(
+        ValueError,
+        match=field_name,
+    ):
+        StatisticalAnalyzer.critical_difference_diagram(
+            prepared,
+            nemenyi_result=nemenyi_result,
+        )
+
+
+
 def test_critical_difference_diagram_handles_empty_problem_set():
     prepared = make_prepared_for_pairwise_tests(
         rank_matrix=[],
@@ -1129,6 +1157,34 @@ def test_pairwise_win_tie_loss_rejects_non_finite_tolerance():
         )
 
 
+def test_pairwise_win_tie_loss_handles_empty_problem_set():
+    prepared = make_prepared_for_pairwise_tests(
+        rank_matrix=[],
+        problem_ids=[],
+    )
+
+    result = StatisticalAnalyzer.pairwise_win_tie_loss(
+        prepared
+    )
+
+    assert result["status"] == "not_available"
+
+    assert "At least one complete problem" in result["reason"]
+
+    assert result["comparison_count"] == 3
+    assert len(result["comparisons"]) == 3
+
+    for comparison in result["comparisons"].values():
+        assert comparison["algorithm_a_wins"] == 0
+        assert comparison["algorithm_b_wins"] == 0
+        assert comparison["ties"] == 0
+
+    for algorithm_summary in result["algorithm_summary"].values():
+        assert algorithm_summary["wins"] == 0
+        assert algorithm_summary["ties"] == 0
+        assert algorithm_summary["losses"] == 0
+        assert algorithm_summary["comparisons"] == 0
+
 # ======================================================================
 # 9. Unified analysis
 # ======================================================================
@@ -1179,7 +1235,7 @@ def test_analyze_handles_empty_problem_set():
 
     assert (
         result["pairwise_win_tie_loss"]["status"]
-        == "available"
+        == "not_available"
     )
 
 

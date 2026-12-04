@@ -989,15 +989,78 @@ class StatisticalAnalyzer:
                 "Nemenyi result alpha does not match diagram alpha."
             )
 
+
+        # Validate numerical provenance of the Nemenyi result.
+        standard_error = cls._validate_finite_number(
+            nemenyi_result.get("standard_error"),
+            "nemenyi_result.standard_error",
+        )
+
+        q_critical = cls._validate_finite_number(
+            nemenyi_result.get("q_critical"),
+            "nemenyi_result.q_critical",
+        )
+
         critical_difference = cls._validate_finite_number(
             nemenyi_result.get("critical_difference"),
             "nemenyi_result.critical_difference",
         )
 
-        if critical_difference <= 0.0:
+        if (
+            standard_error <= 0.0
+            or q_critical <= 0.0
+            or critical_difference <= 0.0
+        ):
             raise ValueError(
-                "Nemenyi critical_difference must be positive."
+                "Nemenyi numerical values must be positive."
             )
+
+        expected_standard_error = math.sqrt(
+            len(algorithm_ids) * (len(algorithm_ids) + 1)
+            / (6.0 * len(problem_ids))
+        )
+
+        expected_q_critical = float(
+            studentized_range.ppf(
+                1.0 - alpha,
+                len(algorithm_ids),
+                np.inf,
+            ) / math.sqrt(2.0)
+        )
+
+        expected_critical_difference = (
+            expected_q_critical * expected_standard_error
+        )
+
+        numerical_checks = {
+            "standard_error": (
+                standard_error,
+                expected_standard_error,
+            ),
+            "q_critical": (
+                q_critical,
+                expected_q_critical,
+            ),
+            "critical_difference": (
+                critical_difference,
+                expected_critical_difference,
+            ),
+        }
+
+        for field_name, (supplied, expected) in numerical_checks.items():
+
+            if not math.isclose(
+                supplied,
+                expected,
+                rel_tol=1e-9,
+                abs_tol=1e-12,
+            ):
+                raise ValueError(
+                    f"Nemenyi result {field_name} is inconsistent "
+                    "with the algorithm count, problem count, "
+                    "and alpha."
+                )
+
 
         calculated_average_ranks = {
             algorithm_id: float(np.mean(ranks[:, index]))
@@ -1197,9 +1260,23 @@ class StatisticalAnalyzer:
                 ),
             }
 
+        is_available = len(problem_ids) > 0
+
         return {
             "method": "pairwise_win_tie_loss",
-            "status": "available",
+            "status": (
+                "available"
+                if is_available
+                else "not_available"
+            ),
+            "reason": (
+                None
+                if is_available
+                else (
+                    "At least one complete problem is required "
+                    "for pairwise win/tie/loss analysis."
+                )
+            ),
             "unit": "problem",
             "comparison_count": len(comparisons),
             "comparisons": comparisons,
@@ -1209,6 +1286,7 @@ class StatisticalAnalyzer:
                 "do not replace paired significance tests."
             ),
         }
+
 
     # ------------------------------------------------------------------
     # Unified analysis entry point
