@@ -347,3 +347,201 @@ class CriticalDifferencePlotter:
             },
             "interpretation": cd_data.get("note"),
         }
+
+
+class RankComparisonPlotter:
+    """Render a per-problem algorithm-rank comparison heatmap."""
+
+    SUPPORTED_FORMATS = frozenset({"png", "svg"})
+
+    @classmethod
+    def plot(
+        cls,
+        prepared: dict[str, Any],
+        output_dir: str | Path,
+        *,
+        formats: Iterable[str] = ("svg", "png"),
+        dpi: int = 300,
+    ) -> dict[str, Any]:
+        if isinstance(formats, str):
+            raise TypeError("formats must be an iterable of format names.")
+        try:
+            output_formats = tuple(formats)
+        except TypeError as exc:
+            raise TypeError("formats must be an iterable of format names.") from exc
+        if not output_formats or any(
+            not isinstance(item, str) or item.lower() not in cls.SUPPORTED_FORMATS
+            for item in output_formats
+        ):
+            raise ValueError("formats must contain only 'svg' and/or 'png'.")
+        output_formats = tuple(item.lower() for item in output_formats)
+        if len(set(output_formats)) != len(output_formats):
+            raise ValueError("formats must not contain duplicates.")
+        if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi < 1:
+            raise ValueError("dpi must be a positive integer.")
+
+        algorithm_ids, problem_ids, ranks = StatisticalAnalyzer._validate_prepared(
+            prepared,
+            require_two_algorithms=True,
+            require_one_problem=True,
+        )
+        metadata = prepared.get("algorithms", {})
+        names = {}
+        average_ranks = {}
+        for index, algorithm_id in enumerate(algorithm_ids):
+            item = metadata.get(algorithm_id, {}) if isinstance(metadata, dict) else {}
+            name = item.get("name", algorithm_id) if isinstance(item, dict) else algorithm_id
+            names[algorithm_id] = (
+                name if isinstance(name, str) and name.strip() else algorithm_id
+            )
+            average_ranks[algorithm_id] = float(ranks[:, index].mean())
+
+        ordered_ids = sorted(
+            algorithm_ids,
+            key=lambda item: (average_ranks[item], names[item].casefold(), item),
+        )
+        algorithm_indices = [algorithm_ids.index(item) for item in ordered_ids]
+        ordered_matrix = ranks[:, algorithm_indices].T
+
+        problem_metadata = prepared.get("problems", {})
+        problem_labels = []
+        for problem_id in problem_ids:
+            item = (
+                problem_metadata.get(problem_id, {})
+                if isinstance(problem_metadata, dict) else {}
+            )
+            if not isinstance(item, dict):
+                item = {}
+            objective = item.get("objective")
+            dimension = item.get("dimension")
+            if isinstance(objective, str) and objective.strip():
+                label = (
+                    f"{objective} ({dimension}D)"
+                    if isinstance(dimension, int) and not isinstance(dimension, bool)
+                    else objective
+                )
+            else:
+                label = item.get("name", problem_id)
+                if not isinstance(label, str) or not label.strip():
+                    label = problem_id
+            problem_labels.append(label)
+
+        destination = Path(output_dir)
+        destination.mkdir(parents=True, exist_ok=True)
+        figure_width = max(7.5, 2.1 * len(problem_ids) + 3.0)
+        figure_height = max(4.5, 0.85 * len(ordered_ids) + 2.3)
+        figure = Figure(
+            figsize=(figure_width, figure_height),
+            constrained_layout=True,
+        )
+        axis = figure.subplots()
+        image = axis.imshow(
+            ordered_matrix,
+            cmap="RdYlGn_r",
+            vmin=1.0,
+            vmax=float(len(algorithm_ids)),
+            aspect="auto",
+        )
+        axis.set_xticks(range(len(problem_ids)), labels=problem_labels)
+        axis.set_yticks(
+            range(len(ordered_ids)),
+            labels=[names[item] for item in ordered_ids],
+        )
+        axis.set_xlabel("Benchmark problem")
+        axis.set_ylabel("Algorithm (ordered by average rank)")
+        axis.set_title(
+            "Rank Comparison Across Problems\n"
+            f"{len(problem_ids)} complete problems · "
+            f"{prepared.get('statistic', 'fitness statistic')}"
+        )
+        axis.tick_params(axis="x", labelrotation=20)
+        axis.set_xticks(
+            [index - 0.5 for index in range(1, len(problem_ids))],
+            minor=True,
+        )
+        axis.set_yticks(
+            [index - 0.5 for index in range(1, len(ordered_ids))],
+            minor=True,
+        )
+        axis.grid(which="minor", color="white", linewidth=2.0)
+        axis.tick_params(which="minor", bottom=False, left=False)
+
+        for row_index in range(ordered_matrix.shape[0]):
+            for column_index in range(ordered_matrix.shape[1]):
+                value = float(ordered_matrix[row_index, column_index])
+                axis.text(
+                    column_index,
+                    row_index,
+                    f"{value:g}",
+                    ha="center",
+                    va="center",
+                    color="#222222",
+                    fontsize=10,
+                    fontweight="medium",
+                )
+
+        colorbar = figure.colorbar(image, ax=axis, shrink=0.82)
+        colorbar.set_label("Rank (1 = best)")
+        colorbar.set_ticks(range(1, len(algorithm_ids) + 1))
+
+        files = []
+        campaign_id = prepared.get("campaign_id", "campaign")
+        safe_campaign = "".join(
+            char if char.isalnum() or char in "-_" else "_"
+            for char in str(campaign_id)
+        ).strip("_") or "campaign"
+        try:
+            for output_format in output_formats:
+                path = destination / f"rank_comparison_{safe_campaign}.{output_format}"
+                figure.savefig(
+                    path,
+                    format=output_format,
+                    dpi=dpi,
+                    bbox_inches="tight",
+                )
+                files.append({
+                    "format": output_format,
+                    "path": str(path),
+                    "algorithm_count": len(ordered_ids),
+                    "problem_count": len(problem_ids),
+                })
+        finally:
+            figure.clear()
+
+        return {
+            "campaign_id": campaign_id,
+            "statistic": prepared.get("statistic"),
+            "algorithm_order": [
+                {
+                    "algorithm_id": algorithm_id,
+                    "algorithm_name": names[algorithm_id],
+                    "average_rank": average_ranks[algorithm_id],
+                }
+                for algorithm_id in ordered_ids
+            ],
+            "problem_labels": [
+                {"problem_id": problem_id, "label": label}
+                for problem_id, label in zip(problem_ids, problem_labels)
+            ],
+            "rank_matrix": [
+                {
+                    "algorithm_id": algorithm_id,
+                    "algorithm_name": names[algorithm_id],
+                    "ranks": [
+                        float(ordered_matrix[row_index, column_index])
+                        for column_index in range(len(problem_ids))
+                    ],
+                }
+                for row_index, algorithm_id in enumerate(ordered_ids)
+            ],
+            "files": files,
+            "summary": {
+                "algorithm_count": len(ordered_ids),
+                "complete_problem_count": len(problem_ids),
+                "file_count": len(files),
+            },
+            "interpretation": (
+                "Descriptive per-problem ranks; lower values are better. "
+                "The heatmap does not establish statistical significance."
+            ),
+        }
