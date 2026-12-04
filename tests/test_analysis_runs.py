@@ -395,14 +395,22 @@ def test_analysis_run_persists_average_rank_artifacts(
         output.mkdir(parents=True, exist_ok=True)
         svg_path = output / "box_plot.svg"
         svg_path.write_text("<svg/>", encoding="utf-8")
+        individual_path = output / "box_plot_problem_001.svg"
+        individual_path.write_text("<svg/>", encoding="utf-8")
+        pdf_path = output / "box_plot.pdf"
+        pdf_path.write_bytes(b"%PDF")
         return {
             "files": [{"path": str(svg_path), "format": "svg"}],
+            "individual_files": [
+                {"path": str(individual_path), "format": "svg", "problem_id": "p1"}
+            ],
+            "pdf_file": {"path": str(pdf_path), "format": "pdf", "page_count": 1},
             "summary": {
                 "algorithm_count": 2,
                 "problem_count": 1,
                 "group_count": 2,
                 "successful_trial_count": 4,
-                "file_count": 1,
+                "file_count": 3,
             },
         }
 
@@ -473,6 +481,11 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert manifest["artifacts"]["box_plot_plots"][0]["path"] == (
         "plots/box_plot.svg"
     )
+    assert manifest["artifacts"]["box_plot_individual_plots"][0]["path"] == (
+        "plots/box_plot_problem_001.svg"
+    )
+    assert manifest["artifacts"]["box_plot_pdf"]["path"] == "plots/box_plot.pdf"
+    assert manifest["configuration"]["box_plot"]["problems_per_page"] == 6
     assert manifest["summary"]["critical_difference"]["status"] == "available"
     assert manifest["artifacts"]["statistical_analysis_data"] == (
         "statistical_analysis.json"
