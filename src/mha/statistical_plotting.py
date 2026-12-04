@@ -156,3 +156,194 @@ class AverageRankPlotter:
                 "statistical significance."
             ),
         }
+
+
+
+class CriticalDifferencePlotter:
+    """Render a Nemenyi Critical Difference Diagram."""
+
+    SUPPORTED_FORMATS = frozenset({"png", "svg"})
+    PALETTE = (
+        "#4C78A8", "#F58518", "#54A24B", "#E45756",
+        "#72B7B2", "#B279A2", "#FF9DA6", "#9D755D",
+        "#BAB0AC", "#EECA3B",
+    )
+
+    @classmethod
+    def plot(
+        cls,
+        prepared: dict[str, Any],
+        cd_data: dict[str, Any],
+        output_dir: str | Path,
+        *,
+        formats: Iterable[str] = ("svg", "png"),
+        dpi: int = 300,
+    ) -> dict[str, Any]:
+        if isinstance(formats, str):
+            raise TypeError("formats must be an iterable of format names.")
+        try:
+            output_formats = tuple(formats)
+        except TypeError as exc:
+            raise TypeError("formats must be an iterable of format names.") from exc
+        if not output_formats or any(
+            not isinstance(item, str) or item.lower() not in cls.SUPPORTED_FORMATS
+            for item in output_formats
+        ):
+            raise ValueError("formats must contain only 'svg' and/or 'png'.")
+        output_formats = tuple(item.lower() for item in output_formats)
+        if len(set(output_formats)) != len(output_formats):
+            raise ValueError("formats must not contain duplicates.")
+        if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi < 1:
+            raise ValueError("dpi must be a positive integer.")
+
+        algorithm_ids, problem_ids, _ = StatisticalAnalyzer._validate_prepared(
+            prepared,
+            require_two_algorithms=True,
+            require_one_problem=True,
+        )
+        if not isinstance(cd_data, dict) or cd_data.get("status") != "available":
+            raise ValueError("A valid available Critical Difference result is required.")
+
+        cd = cd_data.get("critical_difference")
+        if isinstance(cd, bool) or not isinstance(cd, (int, float)):
+            raise ValueError("critical_difference must be a finite positive number.")
+        if not float("-inf") < float(cd) < float("inf") or cd <= 0:
+            raise ValueError("critical_difference must be a finite positive number.")
+        if cd_data.get("problem_count") != len(problem_ids):
+            raise ValueError("Critical Difference problem_count does not match prepared data.")
+
+        ranks_data = cd_data.get("average_ranks")
+        groups = cd_data.get("groups")
+        if not isinstance(ranks_data, list) or not isinstance(groups, list):
+            raise ValueError("Critical Difference average_ranks and groups must be lists.")
+        rank_by_id = {}
+        for item in ranks_data:
+            if not isinstance(item, dict):
+                raise ValueError("Each average-rank item must be a dictionary.")
+            algorithm_id = item.get("algorithm_id")
+            value = item.get("average_rank")
+            if algorithm_id not in algorithm_ids or algorithm_id in rank_by_id:
+                raise ValueError("Critical Difference result contains unknown or duplicate algorithms.")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("Average ranks must be finite numbers.")
+            if not 0 < float(value) < float("inf"):
+                raise ValueError("Average ranks must be finite positive numbers.")
+            rank_by_id[algorithm_id] = float(value)
+        if set(rank_by_id) != set(algorithm_ids):
+            raise ValueError("Critical Difference ranks do not match prepared algorithms.")
+
+        metadata = prepared.get("algorithms", {})
+        names = {}
+        for algorithm_id in algorithm_ids:
+            item = metadata.get(algorithm_id, {}) if isinstance(metadata, dict) else {}
+            name = item.get("name", algorithm_id) if isinstance(item, dict) else algorithm_id
+            names[algorithm_id] = name if isinstance(name, str) and name.strip() else algorithm_id
+
+        ordered_ids = sorted(algorithm_ids, key=lambda item: (rank_by_id[item], names[item].casefold(), item))
+        positions = {algorithm_id: rank_by_id[algorithm_id] for algorithm_id in ordered_ids}
+
+        normalized_groups = []
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("algorithms"), list):
+                raise ValueError("Each non-significant group must contain an algorithms list.")
+            members = group["algorithms"]
+            if len(members) < 2 or any(item not in positions for item in members):
+                raise ValueError("Non-significant groups must contain at least two known algorithms.")
+            normalized_groups.append((min(positions[item] for item in members), max(positions[item] for item in members)))
+        normalized_groups.sort()
+
+        destination = Path(output_dir)
+        destination.mkdir(parents=True, exist_ok=True)
+        group_gap = 0.34
+        group_base = 0.58
+        group_top = group_base + max(0, len(normalized_groups) - 1) * group_gap
+        cd_y = group_top + 0.62
+        figure_height = max(4.2, 3.4 + 0.22 * len(normalized_groups))
+        figure = Figure(figsize=(10.0, figure_height), constrained_layout=True)
+        axis = figure.subplots()
+        axis.set_xlim(0.7, float(len(algorithm_ids)) + 0.3)
+        axis.set_ylim(-0.95, cd_y + 0.48)
+        axis.axis("off")
+
+        # Rank axis and algorithm markers.
+        axis.plot([1, len(algorithm_ids)], [0, 0], color="#333333", linewidth=1.35, zorder=1)
+        for index, algorithm_id in enumerate(ordered_ids):
+            x = positions[algorithm_id]
+            color = cls.PALETTE[index % len(cls.PALETTE)]
+            axis.plot([x, x], [-0.08, 0.08], color="#333333", linewidth=1.0, zorder=2)
+            axis.scatter([x], [0], s=62, color=color, edgecolor="white", linewidth=0.8, zorder=3)
+            axis.text(x, -0.22, f"{x:.3f}", ha="center", va="top", fontsize=9, color="#555555")
+            axis.text(x, -0.53, names[algorithm_id], ha="center", va="top", fontsize=10, fontweight="medium")
+
+        # Maximal non-significant groups; overlapping intervals are stacked.
+        for index, (start, end) in enumerate(normalized_groups):
+            y = group_base + index * group_gap
+            axis.plot([start, end], [y, y], color="#333333", linewidth=4.2,
+                      solid_capstyle="round", zorder=2)
+            axis.plot([start, start], [y - 0.07, y + 0.07], color="#333333", linewidth=1.0)
+            axis.plot([end, end], [y - 0.07, y + 0.07], color="#333333", linewidth=1.0)
+
+        # A separate reference bar shows the Nemenyi critical-difference length.
+        cd_start = 1.0
+        cd_end = min(float(len(algorithm_ids)), cd_start + float(cd))
+        axis.plot([cd_start, cd_end], [cd_y, cd_y], color="#4C78A8", linewidth=3.0,
+                  solid_capstyle="butt")
+        axis.plot([cd_start, cd_start], [cd_y - 0.09, cd_y + 0.09], color="#4C78A8", linewidth=1.2)
+        axis.plot([cd_end, cd_end], [cd_y - 0.09, cd_y + 0.09], color="#4C78A8", linewidth=1.2)
+        axis.text((cd_start + cd_end) / 2, cd_y + 0.13,
+                  f"Critical Difference = {float(cd):.3f} (α = {cd_data.get('alpha', 0.05):.2f})",
+                  ha="center", va="bottom", fontsize=9, color="#345A7C")
+
+        axis.set_title(
+            f"Critical Difference Diagram\n"
+            f"Nemenyi post-hoc · {len(problem_ids)} complete problems",
+            fontsize=13,
+            pad=12,
+        )
+        axis.text(
+            0.5, 0.015,
+            "Lower average rank is better · Connected algorithms are not significantly different",
+            transform=axis.transAxes, ha="center", va="bottom", fontsize=8.5, color="#555555",
+        )
+
+        files = []
+        campaign_id = prepared.get("campaign_id", "campaign")
+        safe_campaign = "".join(
+            char if char.isalnum() or char in "-_" else "_"
+            for char in str(campaign_id)
+        ).strip("_") or "campaign"
+        try:
+            for output_format in output_formats:
+                path = destination / f"critical_difference_{safe_campaign}.{output_format}"
+                figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+                files.append({
+                    "format": output_format,
+                    "path": str(path),
+                    "algorithm_count": len(algorithm_ids),
+                    "problem_count": len(problem_ids),
+                })
+        finally:
+            figure.clear()
+
+        return {
+            "campaign_id": campaign_id,
+            "alpha": cd_data.get("alpha", 0.05),
+            "critical_difference": float(cd),
+            "average_ranks": [
+                {"algorithm_id": item, "algorithm_name": names[item], "average_rank": rank_by_id[item]}
+                for item in ordered_ids
+            ],
+            "groups": [
+                {"algorithms": [names[item] for item in group["algorithms"]],
+                 "start_rank": group["start_rank"], "end_rank": group["end_rank"]}
+                for group in groups
+            ],
+            "files": files,
+            "summary": {
+                "algorithm_count": len(algorithm_ids),
+                "complete_problem_count": len(problem_ids),
+                "group_count": len(groups),
+                "file_count": len(files),
+            },
+            "interpretation": cd_data.get("note"),
+        }
