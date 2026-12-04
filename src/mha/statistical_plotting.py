@@ -1037,7 +1037,7 @@ class ViolinPlotter(BoxPlotter):
                 variable_data,
                 positions=variable_positions,
                 widths=0.72,
-                showmeans=True,
+                showmeans=False,
                 showmedians=True,
                 showextrema=True,
                 quantiles=quantiles,
@@ -1058,11 +1058,21 @@ class ViolinPlotter(BoxPlotter):
                 body.set_edgecolor("#444444")
                 body.set_alpha(0.72)
                 body.set_linewidth(0.8)
-            for key in ("cmeans", "cmedians", "cmins", "cmaxes", "cbars", "cquantiles"):
+            for key in ("cmedians", "cmins", "cmaxes", "cbars", "cquantiles"):
                 artist = violin.get(key)
                 if artist is not None:
                     artist.set_color("#333333")
                     artist.set_linewidth(1.0)
+            axis.scatter(
+                variable_positions,
+                [float(np.mean(values)) for values in variable_data],
+                marker="D",
+                s=24,
+                color="#222222",
+                edgecolor="white",
+                linewidth=0.5,
+                zorder=5,
+            )
 
         for position, value in degenerate:
             axis.plot(
