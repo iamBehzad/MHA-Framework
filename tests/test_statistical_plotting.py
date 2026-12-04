@@ -78,3 +78,64 @@ def test_average_rank_plot_rejects_empty_complete_problem_set(tmp_path):
 
     with pytest.raises(ValueError, match="At least one complete problem"):
         AverageRankPlotter.plot(prepared, tmp_path)
+
+
+from mha.statistical_plotting import CriticalDifferencePlotter
+
+
+def make_cd_data():
+    return {
+        "status": "available",
+        "alpha": 0.05,
+        "problem_count": 3,
+        "critical_difference": 2.0,
+        "average_ranks": [
+            {"algorithm_id": "algo_a", "average_rank": 1.3333333333333333},
+            {"algorithm_id": "algo_b", "average_rank": 1.6666666666666667},
+            {"algorithm_id": "algo_c", "average_rank": 3.0},
+        ],
+        "groups": [
+            {
+                "algorithms": ["algo_a", "algo_b", "algo_c"],
+                "start_rank": 1.3333333333333333,
+                "end_rank": 3.0,
+            }
+        ],
+        "note": "Groups connect algorithms whose average-rank difference does not exceed the Nemenyi CD.",
+    }
+
+
+def test_critical_difference_plot_exports_svg_and_png(tmp_path):
+    result = CriticalDifferencePlotter.plot(
+        make_prepared(), make_cd_data(), tmp_path
+    )
+
+    assert result["summary"] == {
+        "algorithm_count": 3,
+        "complete_problem_count": 3,
+        "group_count": 1,
+        "file_count": 2,
+    }
+    assert [item["algorithm_name"] for item in result["average_ranks"]] == [
+        "Algorithm A", "Algorithm B", "Algorithm C"
+    ]
+    assert result["critical_difference"] == 2.0
+    assert {item["format"] for item in result["files"]} == {"svg", "png"}
+    assert all(Path(item["path"]).is_file() for item in result["files"])
+
+
+def test_critical_difference_plot_requires_available_result(tmp_path):
+    with pytest.raises(ValueError, match="valid available"):
+        CriticalDifferencePlotter.plot(
+            make_prepared(),
+            {"status": "not_available"},
+            tmp_path,
+        )
+
+
+def test_critical_difference_plot_rejects_mismatched_algorithm_ranks(tmp_path):
+    cd_data = make_cd_data()
+    cd_data["average_ranks"] = cd_data["average_ranks"][:-1]
+
+    with pytest.raises(ValueError, match="do not match"):
+        CriticalDifferencePlotter.plot(make_prepared(), cd_data, tmp_path)
