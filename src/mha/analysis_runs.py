@@ -22,6 +22,7 @@ from mha.statistical_plotting import (
     CriticalDifferencePlotter,
     RankComparisonPlotter,
     BoxPlotter,
+    ViolinPlotter,
 )
 
 
@@ -142,7 +143,7 @@ class AnalysisRunRunner:
             "status": "running",
             "configuration": {
                 "analyses": (
-                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot"]
+                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot"]
                     if include_average_rank else ["convergence"]
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
@@ -152,6 +153,11 @@ class AnalysisRunRunner:
                 "y_scale": y_scale,
                 "box_plot": {
                     "problems_per_page": BoxPlotter.DEFAULT_PROBLEMS_PER_PAGE,
+                    "individual_plots": True,
+                    "multipage_pdf": True,
+                },
+                "violin_plot": {
+                    "problems_per_page": ViolinPlotter.DEFAULT_PROBLEMS_PER_PAGE,
                     "individual_plots": True,
                     "multipage_pdf": True,
                 },
@@ -288,6 +294,55 @@ class AnalysisRunRunner:
                         "type": "box_plot_not_available",
                         "message": (
                             "Box plotting requires successful Trial fitness "
+                            "data from at least two algorithms and one problem."
+                        ),
+                    })
+
+                if trial_algorithm_count >= 2 and trial_problem_count >= 1:
+                    violin_plot = ViolinPlotter.plot(
+                        trial_fitness,
+                        run_dir / "plots" / "violin_plot",
+                        formats=output_formats,
+                        dpi=dpi,
+                    )
+                    violin_plot_path = run_dir / "violin_plot.json"
+                    self._write_json(violin_plot_path, violin_plot)
+                    manifest["artifacts"].update({
+                        "violin_plot_data": self._relative(violin_plot_path, run_dir),
+                        "violin_plot_plots": [
+                            {
+                                **item,
+                                "path": self._relative(item["path"], run_dir),
+                            }
+                            for item in violin_plot["files"]
+                        ],
+                        "violin_plot_individual_plots": [
+                            {
+                                **item,
+                                "path": self._relative(item["path"], run_dir),
+                            }
+                            for item in violin_plot.get("individual_files", [])
+                        ],
+                    })
+                    if violin_plot.get("pdf_file"):
+                        manifest["artifacts"]["violin_plot_pdf"] = {
+                            **violin_plot["pdf_file"],
+                            "path": self._relative(violin_plot["pdf_file"]["path"], run_dir),
+                        }
+                    manifest["summary"]["violin_plot"] = {
+                        **violin_plot["summary"],
+                        "status": "available",
+                    }
+                else:
+                    manifest["summary"]["violin_plot"] = {
+                        "status": "not_available",
+                        "algorithm_count": trial_algorithm_count,
+                        "problem_count": trial_problem_count,
+                    }
+                    manifest["warnings"].append({
+                        "type": "violin_plot_not_available",
+                        "message": (
+                            "Violin plotting requires successful Trial fitness "
                             "data from at least two algorithms and one problem."
                         ),
                     })
