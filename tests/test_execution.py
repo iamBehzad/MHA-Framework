@@ -1862,3 +1862,74 @@ def test_parallel_trials_keep_search_histories_independent(store):
         len(history) == trial["budget"]["actual_fe"]
         for history, trial in zip(histories, trials)
     )
+
+
+
+def test_population_fitness_diagnostics_capture_real_mealpy_populations():
+    registry = AlgorithmRegistry()
+    registry.register("DE", DE.OriginalDE)
+
+    calls = {"count": 0}
+
+    def counted_sphere(solution):
+        calls["count"] += 1
+        return sphere_function(solution)
+
+    runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+        diagnostic_config=DiagnosticConfig(
+            search_history=False,
+            population_fitness=True,
+        ),
+    )
+    result = runner.run(
+        make_context(
+            objective_function=counted_sphere,
+            max_fe=40,
+            seed=42,
+        )
+    )
+
+    assert result.execution["status"] == "success"
+    assert calls["count"] == result.budget["actual_fe"]
+
+    diagnostics = result.diagnostics["optimization_diagnostics"]
+    assert diagnostics["available"]["population_fitness"] is True
+
+    snapshots = diagnostics["population_fitness"]
+    assert snapshots[0]["iteration"] == 0
+    assert snapshots[0]["count"] == 10
+    assert snapshots[0]["mean"] is not None
+    assert snapshots[-1]["iteration"] >= 1
+    assert all(item["count"] == 10 for item in snapshots)
+    assert len(snapshots) >= 2
+
+
+def test_population_diagnostics_do_not_change_seeded_optimization():
+    registry = AlgorithmRegistry()
+    registry.register("DE", DE.OriginalDE)
+
+    plain_runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+    )
+    diagnostic_runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=make_problem,
+        diagnostic_config=DiagnosticConfig(
+            search_history=False,
+            population_fitness=True,
+        ),
+    )
+
+    plain = plain_runner.run(make_context(max_fe=40, seed=123))
+    observed = diagnostic_runner.run(
+        make_context(max_fe=40, seed=123)
+    )
+
+    assert plain.execution["status"] == "success"
+    assert observed.execution["status"] == "success"
+    assert plain.budget["actual_fe"] == observed.budget["actual_fe"]
+    assert plain.optimization["best_fitness"] == observed.optimization["best_fitness"]
+    assert plain.optimization["best_solution"] == observed.optimization["best_solution"]
