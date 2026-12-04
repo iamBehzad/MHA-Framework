@@ -716,6 +716,11 @@ class StatisticalAnalyzer:
                 corrected["reject_null"]
             )
 
+        minimum_problem_count = math.ceil(
+            math.log2((2.0 * len(comparisons)) / alpha)
+        )
+        below_screening_floor = len(problem_ids) < minimum_problem_count
+
         return {
             "test": "wilcoxon_signed_rank",
             "status": "available",
@@ -727,12 +732,28 @@ class StatisticalAnalyzer:
             "comparison_count": len(comparisons),
             "comparisons": comparisons,
             "holm": holm_result,
+            "inference_screening": {
+                "status": (
+                    "below_screening_floor"
+                    if below_screening_floor
+                    else "meets_screening_floor"
+                ),
+                "problem_count": len(problem_ids),
+                "minimum_problem_count": minimum_problem_count,
+                "is_formal_power_guarantee": False,
+                "note": (
+                    "This is a best-case p-value-resolution screening floor "
+                    "for two-sided signed-rank testing across all pairs, not "
+                    "a guarantee of adequate statistical power."
+                ),
+            },
             "note": (
                 "Paired observations are per-problem ranks, not raw "
                 "fitness values. The asymptotic Wilcoxon method is used "
                 "to accommodate tied absolute differences and zeros. "
                 "Holm correction controls family-wise error across "
-                "all pairwise comparisons."
+                "all pairwise comparisons. Interpret p-values cautiously "
+                "when inference_screening.status is below_screening_floor."
             ),
         }
 
