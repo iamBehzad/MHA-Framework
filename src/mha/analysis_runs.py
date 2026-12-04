@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from mha.analysis import AnalysisEngine
 from mha.aggregation import ResultAggregator
 from mha.comparison import ComparisonBuilder
+from mha.diagnostic_plotting import DiagnosticPlotter
 from mha.plotting import ConvergencePlotter
 from mha.reporting import ConvergenceAnalyzer, TrialFitnessAnalyzer
 from mha.runtime import RuntimeAnalyzer
@@ -108,6 +109,7 @@ class AnalysisRunRunner:
         dpi: int = 300,
         y_scale: str = "linear",
         include_average_rank: bool = True,
+        include_diagnostic_plots: bool = False,
         statistic: str = "mean_fitness",
     ) -> dict[str, Any]:
         """Analyze a Campaign, render plots, and persist a manifest."""
@@ -115,6 +117,8 @@ class AnalysisRunRunner:
             raise ValueError("campaign_id must be a non-empty string.")
         if not isinstance(include_average_rank, bool):
             raise TypeError("include_average_rank must be a boolean.")
+        if not isinstance(include_diagnostic_plots, bool):
+            raise TypeError("include_diagnostic_plots must be a boolean.")
         if statistic not in ("mean_fitness", "median_fitness"):
             raise ValueError("statistic must be 'mean_fitness' or 'median_fitness'.")
         if isinstance(formats, str):
@@ -150,6 +154,7 @@ class AnalysisRunRunner:
                     if include_average_rank else ["convergence"]
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
+                "include_diagnostic_plots": include_diagnostic_plots,
                 "plot_formats": list(output_formats),
                 "show_standard_deviation": show_std,
                 "plot_dpi": dpi,
@@ -213,6 +218,51 @@ class AnalysisRunRunner:
                 "convergence": convergence.get("summary", {}),
                 "plotting": plotting.get("summary", {}),
             }
+
+            if include_diagnostic_plots:
+                diagnostic_plotting = DiagnosticPlotter.plot_campaign(
+                    campaign,
+                    convergence,
+                    run_dir / "plots" / "diagnostics",
+                    formats=output_formats,
+                    dpi=dpi,
+                )
+                diagnostic_plot_path = run_dir / "diagnostic_plotting.json"
+                self._write_json(diagnostic_plot_path, diagnostic_plotting)
+                manifest["artifacts"].update({
+                    "diagnostic_plot_data": self._relative(
+                        diagnostic_plot_path, run_dir
+                    ),
+                    "diagnostic_plots": diagnostic_plotting,
+                })
+                # Store relative paths in the manifest, while the standalone
+                # diagnostic_plotting.json retains its full local paths.
+                for trial_output in manifest["artifacts"]["diagnostic_plots"].get(
+                    "trial_diagnostics", []
+                ):
+                    for plot in trial_output.get("files", []):
+                        plot["paths"] = [
+                            self._relative(path, run_dir) for path in plot["paths"]
+                        ]
+                for plot in manifest["artifacts"]["diagnostic_plots"].get(
+                    "single_algorithm_convergence", []
+                ):
+                    plot["paths"] = [
+                        self._relative(path, run_dir) for path in plot["paths"]
+                    ]
+                manifest["summary"]["diagnostic_plots"] = (
+                    diagnostic_plotting.get("summary", {})
+                )
+                if not diagnostic_plotting.get("summary", {}).get(
+                    "total_plot_file_count", 0
+                ):
+                    manifest["warnings"].append({
+                        "type": "diagnostic_plots_not_available",
+                        "message": (
+                            "No diagnostic plot files were generated. Check "
+                            "Trial diagnostic availability and convergence records."
+                        ),
+                    })
 
             if include_average_rank:
                 aggregation = ResultAggregator.aggregate_campaign(campaign)
