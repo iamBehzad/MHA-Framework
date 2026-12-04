@@ -213,3 +213,44 @@ def test_plotter_rejects_unsupported_format(tmp_path):
             tmp_path,
             formats=("pdf",),
         )
+
+
+def test_plot_campaign_creates_trial_diagnostics_and_single_algorithm_curve(tmp_path):
+    trial = make_trial()
+    campaign = {
+        "campaign_id": "campaign_demo",
+        "experiments": [
+            {
+                "experiment_id": "experiment_1",
+                "trials": [trial],
+            }
+        ],
+    }
+    convergence_data = {
+        "records": [
+            {
+                "algorithm": {"name": "ARDE"},
+                "problem": {"name": "Sphere"},
+                "minmax": "min",
+                "trial_count": 1,
+                "summary": [
+                    {"fe": 1, "mean": 1.25, "median": 1.25, "standard_deviation": None},
+                    {"fe": 2, "mean": 0.3125, "median": 0.3125, "standard_deviation": None},
+                    {"fe": 3, "mean": 0.0, "median": 0.0, "standard_deviation": None},
+                ],
+            }
+        ]
+    }
+
+    result = DiagnosticPlotter.plot_campaign(
+        campaign,
+        convergence_data,
+        tmp_path,
+    )
+
+    assert result["summary"]["trial_count_with_diagnostics"] == 1
+    assert result["summary"]["single_convergence_plot_count"] == 1
+    assert result["summary"]["total_plot_file_count"] == 6
+    assert result["skipped_trials"] == []
+    assert result["skipped_convergence"] == []
+
