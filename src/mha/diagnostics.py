@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from math import isfinite
 from numbers import Integral, Real
 from typing import Any, Iterable, Mapping, Sequence
+from types import MethodType
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,7 @@ class DiagnosticRecorder:
         self._evaluation_events_seen = 0
         self._population_events_seen = 0
         self._last_fe = 0
-        self._last_iteration = 0
+        self._last_iteration = -1
         self._search_truncated = False
         self._population_truncated = False
         self._trajectory_unavailable_reason: str | None = None
@@ -204,9 +205,9 @@ class DiagnosticRecorder:
         if (
             isinstance(iteration, bool)
             or not isinstance(iteration, Integral)
-            or iteration < 1
+            or iteration < 0
         ):
-            raise ValueError("iteration must be a positive integer.")
+            raise ValueError("iteration must be a non-negative integer.")
         if iteration <= self._last_iteration:
             raise ValueError("iteration values must be strictly increasing.")
 
@@ -225,22 +226,44 @@ class DiagnosticRecorder:
             fitness_values.append(normalized_fitness)
 
             if self.config.agent_trajectory:
-                normalized_position = self._position(position)
-                if isinstance(agent_id, bool) or not isinstance(agent_id, (str, Integral)):
-                    identity_error = "Agent IDs must be non-empty strings or integers."
+                normalized_position = None
+                if position is None:
+                    identity_error = (
+                        identity_error
+                        or "Agent trajectory requires stable IDs and positions."
+                    )
+                else:
+                    try:
+                        normalized_position = self._position(position)
+                    except (TypeError, ValueError):
+                        identity_error = (
+                            identity_error
+                            or "Agent trajectory requires valid positions."
+                        )
+
+                if (
+                    isinstance(agent_id, bool)
+                    or not isinstance(agent_id, (str, Integral))
+                ):
+                    identity_error = (
+                        identity_error
+                        or "Agent IDs must be non-empty strings or integers."
+                    )
                 else:
                     normalized_id = str(agent_id)
                     if not normalized_id:
-                        identity_error = "Agent IDs must not be empty."
-                    ids.append(normalized_id)
+                        identity_error = identity_error or "Agent IDs must not be empty."
+                    else:
+                        ids.append(normalized_id)
 
-                parsed.append(
-                    {
-                        "agent_id": str(agent_id) if agent_id is not None else None,
-                        "position": normalized_position,
-                        "fitness": normalized_fitness,
-                    }
-                )
+                if normalized_position is not None and agent_id is not None:
+                    parsed.append(
+                        {
+                            "agent_id": str(agent_id),
+                            "position": normalized_position,
+                            "fitness": normalized_fitness,
+                        }
+                    )
 
         if self.config.agent_trajectory and (
             len(ids) != len(materialized) or len(set(ids)) != len(ids)
@@ -364,3 +387,84 @@ class DiagnosticRecorder:
                 },
             }
         }
+
+
+
+class MealpyDiagnosticAdapter:
+    """Observe Mealpy lifecycle hooks and record population fitness summaries.
+
+    The adapter wraps methods on one optimizer instance only. It never evaluates
+    the objective function and never stores Mealpy's full population history.
+    """
+
+    def __init__(self, recorder: DiagnosticRecorder) -> None:
+        if not isinstance(recorder, DiagnosticRecorder):
+            raise TypeError("recorder must be a DiagnosticRecorder.")
+        self.recorder = recorder
+        self.recording_error: str | None = None
+        self._attached = False
+
+    def _capture_population(self, iteration: int, population: Any) -> None:
+        if self.recording_error is not None:
+            return
+        try:
+            agents = []
+            for agent in population:
+                target = getattr(agent, "target", None)
+                if target is None or not hasattr(target, "fitness"):
+                    raise ValueError(
+                        "Mealpy agent does not expose target.fitness."
+                    )
+                # No position or synthetic identity is supplied: this adapter
+                # supports population summaries, not agent trajectory identity.
+                agents.append({"fitness": target.fitness})
+
+            self.recorder.record_population(
+                iteration=iteration,
+                agents=agents,
+            )
+        except Exception as exc:
+            self.recording_error = f"{type(exc).__name__}: {exc}"
+
+    def attach(self, optimizer: Any) -> "MealpyDiagnosticAdapter":
+        """Attach instance-local wrappers to Mealpy's lifecycle methods."""
+        if self._attached:
+            raise RuntimeError("Adapter is already attached.")
+        original_after_initialization = getattr(
+            optimizer, "after_initialization", None
+        )
+        original_track_optimize_step = getattr(
+            optimizer, "track_optimize_step", None
+        )
+        if not callable(original_after_initialization) or not callable(
+            original_track_optimize_step
+        ):
+            raise TypeError(
+                "Optimizer must expose Mealpy after_initialization and "
+                "track_optimize_step methods."
+            )
+
+        def after_initialization(instance):
+            result = original_after_initialization()
+            self._capture_population(0, getattr(instance, "pop", None))
+            return result
+
+        def track_optimize_step(instance, pop=None, epoch=None, runtime=None):
+            result = original_track_optimize_step(pop, epoch, runtime)
+            if epoch is None:
+                self.recording_error = (
+                    self.recording_error
+                    or "Mealpy did not provide an iteration number."
+                )
+            else:
+                self._capture_population(int(epoch), pop)
+            return result
+
+        optimizer.after_initialization = MethodType(
+            after_initialization, optimizer
+        )
+        optimizer.track_optimize_step = MethodType(
+            track_optimize_step, optimizer
+        )
+        self._attached = True
+        return self
