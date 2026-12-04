@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from mha.statistical_plotting import AverageRankPlotter, RankComparisonPlotter
+from mha.statistical_plotting import AverageRankPlotter, BoxPlotter, RankComparisonPlotter
 
 
 def make_prepared():
@@ -201,3 +201,102 @@ def test_rank_comparison_plot_rejects_one_algorithm(tmp_path):
 
     with pytest.raises(ValueError, match="At least two algorithms"):
         RankComparisonPlotter.plot(prepared, tmp_path)
+
+
+
+def make_trial_fitness_data():
+    algorithms = {
+        "algo_a": {"name": "Algorithm A", "module": "tests.a"},
+        "algo_b": {"name": "Algorithm B", "module": "tests.b"},
+    }
+    problems = {
+        "p1": {
+            "name": "Problem One", "objective": "Sphere",
+            "dimension": 10, "minmax": "min",
+        },
+        "p2": {
+            "name": "Problem Two", "objective": "Rastrigin",
+            "dimension": 10, "minmax": "min",
+        },
+    }
+    return {
+        "campaign_id": "campaign_box_test",
+        "records": [
+            {
+                "algorithm_id": "algo_a",
+                "algorithm": algorithms["algo_a"],
+                "problem_id": "p1",
+                "problem": problems["p1"],
+                "trial_count": 3,
+                "values": [1.0, 2.0, 3.0],
+            },
+            {
+                "algorithm_id": "algo_b",
+                "algorithm": algorithms["algo_b"],
+                "problem_id": "p1",
+                "problem": problems["p1"],
+                "trial_count": 3,
+                "values": [2.0, 3.0, 4.0],
+            },
+            {
+                "algorithm_id": "algo_a",
+                "algorithm": algorithms["algo_a"],
+                "problem_id": "p2",
+                "problem": problems["p2"],
+                "trial_count": 3,
+                "values": [10.0, 20.0, 30.0],
+            },
+            {
+                "algorithm_id": "algo_b",
+                "algorithm": algorithms["algo_b"],
+                "problem_id": "p2",
+                "problem": problems["p2"],
+                "trial_count": 3,
+                "values": [15.0, 25.0, 35.0],
+            },
+        ],
+    }
+
+
+def test_box_plot_exports_svg_and_png_from_trial_values(tmp_path):
+    result = BoxPlotter.plot(make_trial_fitness_data(), tmp_path)
+
+    assert result["summary"] == {
+        "algorithm_count": 2,
+        "problem_count": 2,
+        "group_count": 4,
+        "successful_trial_count": 12,
+        "file_count": 2,
+    }
+    assert [item["algorithm_name"] for item in result["algorithm_order"]] == [
+        "Algorithm A", "Algorithm B"
+    ]
+    assert [item["trial_count"] for item in result["group_summaries"]] == [
+        3, 3, 3, 3
+    ]
+    assert result["group_summaries"][0]["median"] == 2.0
+    assert {item["format"] for item in result["files"]} == {"svg", "png"}
+    assert all(Path(item["path"]).is_file() for item in result["files"])
+    assert "do not establish statistical significance" in result["interpretation"]
+
+
+def test_box_plot_rejects_one_algorithm(tmp_path):
+    data = make_trial_fitness_data()
+    data["records"] = data["records"][:2]
+
+    with pytest.raises(ValueError, match="At least two algorithms"):
+        BoxPlotter.plot(data, tmp_path)
+
+
+def test_box_plot_rejects_non_finite_trial_fitness(tmp_path):
+    data = make_trial_fitness_data()
+    data["records"][0]["values"] = [1.0, float("nan")]
+
+    with pytest.raises(ValueError, match="finite fitness"):
+        BoxPlotter.plot(data, tmp_path)
+
+
+@pytest.mark.parametrize("formats", ["svg", (), ("pdf",), ("svg", "SVG")])
+def test_box_plot_validates_formats(tmp_path, formats):
+    with pytest.raises((TypeError, ValueError)):
+        BoxPlotter.plot(make_trial_fitness_data(), tmp_path, formats=formats)
