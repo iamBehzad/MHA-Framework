@@ -693,7 +693,7 @@ class BoxPlotter:
             ]
             box = axis.boxplot(
                 data,
-                labels=labels,
+                tick_labels=labels,
                 patch_artist=True,
                 showfliers=True,
                 showmeans=True,
