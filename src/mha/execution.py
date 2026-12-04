@@ -24,7 +24,11 @@ import numpy as np
 from mealpy import Optimizer
 
 from mha.algorithms import AlgorithmRegistry
-from mha.diagnostics import DiagnosticConfig, DiagnosticRecorder
+from mha.diagnostics import (
+    DiagnosticConfig,
+    DiagnosticRecorder,
+    MealpyDiagnosticAdapter,
+)
 from mha.core import (
     EvaluationTracker,
     ExperimentResult,
@@ -637,6 +641,7 @@ class TrialRunner:
         )
 
         optimizer: Optimizer | None = None
+        diagnostic_adapter: MealpyDiagnosticAdapter | None = None
         error_info = None
         status = "success"
         stage = "initialization"
@@ -659,6 +664,18 @@ class TrialRunner:
                 algorithm_name,
                 **configuration["algorithm_params"],
             )
+
+            # Attach population diagnostics to this Trial's optimizer instance.
+            if (
+                diagnostic_recorder is not None
+                and (
+                    self.diagnostic_config.population_fitness
+                    or self.diagnostic_config.agent_trajectory
+                )
+            ):
+                diagnostic_adapter = MealpyDiagnosticAdapter(
+                    diagnostic_recorder
+                ).attach(optimizer)
 
             # Optimization
             stage = "optimization"
@@ -684,6 +701,14 @@ class TrialRunner:
         except Exception as exc:
             status = "failed"
             error_info = _error_payload(exc, stage)
+
+        # Preserve adapter failures as diagnostics metadata only.
+        if (
+            diagnostic_adapter is not None
+            and diagnostic_adapter.recording_error is not None
+            and tracker.diagnostics_error is None
+        ):
+            tracker.diagnostics_error = diagnostic_adapter.recording_error
 
         # Finalization
         try:
