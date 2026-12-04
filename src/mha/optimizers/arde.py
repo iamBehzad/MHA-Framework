@@ -9,13 +9,12 @@ class ARDE(Optimizer):
     """
     Adaptive Reinforcement Differential Evolution.
 
-    Five mutation strategies are selected by an epsilon-greedy policy.
-    A bounded reward memory estimates each strategy's recent performance.
-    Successfully replaced parent solutions are retained in an archive and
-    may participate in differential mutation vectors.
+    Mutation strategies are selected by an epsilon-greedy multi-armed
+    bandit. A bounded memory stores recent rewards for each strategy, and
+    strategy values are updated from the mean reward in that memory.
 
-    The implementation follows Mealpy's Optimizer lifecycle and uses the
-    per-solve NumPy Generator supplied by Mealpy.
+    Successfully replaced parent solutions are retained in an archive and
+    may be used as differential mutation donors.
     """
 
     STRATEGIES = (
@@ -33,20 +32,19 @@ class ARDE(Optimizer):
         memory_size: int = 20,
         archive_rate: float = 0.1,
         epsilon: float = 0.1,
-        learning_rate: float = 0.1,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
 
         self.epoch = self.validator.check_int("epoch", epoch, [1, 100000])
-        # rand/2 needs five distinct donors in addition to the target.
+        # rand/2 requires five donors in addition to the target individual.
         self.pop_size = self.validator.check_int("pop_size", pop_size, [6, 10000])
         self.memory_size = self.validator.check_int(
             "memory_size", memory_size, [1, 100000]
         )
 
         if (
-            isinstance(archive_rate, bool)
+            isinstance(archive_rate, (bool, np.bool_))
             or not isinstance(archive_rate, Real)
             or not np.isfinite(archive_rate)
             or not 0.0 < float(archive_rate) <= 1.0
@@ -54,69 +52,50 @@ class ARDE(Optimizer):
             raise ValueError("archive_rate must be a finite number in (0, 1].")
 
         if (
-            isinstance(epsilon, bool)
+            isinstance(epsilon, (bool, np.bool_))
             or not isinstance(epsilon, Real)
             or not np.isfinite(epsilon)
             or not 0.0 <= float(epsilon) <= 1.0
         ):
             raise ValueError("epsilon must be a finite number in [0, 1].")
 
-        if (
-            isinstance(learning_rate, bool)
-            or not isinstance(learning_rate, Real)
-            or not np.isfinite(learning_rate)
-            or not 0.0 < float(learning_rate) <= 1.0
-        ):
-            raise ValueError("learning_rate must be a finite number in (0, 1].")
-
         self.archive_rate = float(archive_rate)
         self.epsilon = float(epsilon)
-        self.learning_rate = float(learning_rate)
 
         self.set_parameters(
-            [
-                "epoch",
-                "pop_size",
-                "memory_size",
-                "archive_rate",
-                "epsilon",
-                "learning_rate",
-            ]
+            ["epoch", "pop_size", "memory_size", "archive_rate", "epsilon"]
         )
         self.sort_flag = False
 
     def initialize_variables(self) -> None:
-        """Initialize adaptive strategy state for each independent solve."""
+        """Reset MAB and archive state for each independent solve."""
         self.strategy_memory = {
             strategy: deque(maxlen=self.memory_size)
             for strategy in self.STRATEGIES
         }
         self.strategy_values = {strategy: 0.0 for strategy in self.STRATEGIES}
-        archive_size = max(1, int(round(self.archive_rate * self.pop_size)))
+        archive_size = max(1, int(self.archive_rate * self.pop_size))
         self.archive = deque(maxlen=archive_size)
 
     def evolve(self, epoch: int) -> None:
-        """Generate and select one trial vector for every current agent."""
+        """Create and evaluate one trial vector for every parent."""
         parents = self.pop
         trials = []
         self._strategy_for_trial = []
 
-        # Generate the complete trial population from the same parent
-        # population. This avoids order-dependent within-generation updates.
+        # All mutants are generated from the same generation snapshot.
+        # Bandit rewards are applied only after every trial has been created.
         for index, parent in enumerate(parents):
             strategy = self._select_strategy()
+
             scaling_factor = float(
-                np.clip(self.generator.normal(loc=0.5, scale=0.3), 0.1, 1.0)
+                np.clip(self.generator.normal(0.5, 0.3), 0.1, 1.0)
             )
             crossover_rate = float(
-                np.clip(self.generator.normal(loc=0.9, scale=0.1), 0.0, 1.0)
+                np.clip(self.generator.normal(0.9, 0.1), 0.0, 1.0)
             )
 
-            mutant = self._mutate(
-                strategy=strategy,
-                target_index=index,
-                scaling_factor=scaling_factor,
-            )
+            mutant = self._mutate(strategy, index, scaling_factor)
             trial_solution = self._binomial_crossover(
                 parent.solution,
                 mutant,
@@ -130,12 +109,11 @@ class ARDE(Optimizer):
             parent = parents[index]
             strategy = self._strategy_for_trial[index]
 
-            if self.compare_target(
-                trial.target,
-                parent.target,
-                self.problem.minmax,
+            if self._is_strictly_better(
+                trial.target.fitness,
+                parent.target.fitness,
             ):
-                reward = self._normalized_reward(
+                reward = self._reward(
                     parent.target.fitness,
                     trial.target.fitness,
                 )
@@ -148,8 +126,14 @@ class ARDE(Optimizer):
 
         self.pop = next_population
 
+    def _is_strictly_better(self, candidate: float, incumbent: float) -> bool:
+        """Compare two fitness values without treating ties as improvements."""
+        if self.problem.minmax == "min":
+            return candidate < incumbent
+        return candidate > incumbent
+
     def _select_strategy(self) -> str:
-        """Select a strategy using epsilon-greedy exploration."""
+        """Select a mutation strategy using epsilon-greedy MAB."""
         if self.generator.random() < self.epsilon:
             selected = int(self.generator.integers(0, len(self.STRATEGIES)))
         else:
@@ -158,7 +142,7 @@ class ARDE(Optimizer):
                 dtype=float,
             )
             best_value = np.max(values)
-            ties = np.flatnonzero(np.isclose(values, best_value))
+            ties = np.flatnonzero(values == best_value)
             selected = int(self.generator.choice(ties))
 
         strategy = self.STRATEGIES[selected]
@@ -166,35 +150,29 @@ class ARDE(Optimizer):
         return strategy
 
     def _record_reward(self, strategy: str, reward: float) -> None:
+        """Update a strategy value from its recent mean reward."""
         memory = self.strategy_memory[strategy]
         memory.append(float(reward))
-        target_value = float(np.mean(memory))
-        previous_value = self.strategy_values[strategy]
+        average_reward = float(np.mean(memory))
+
+        # Exponential smoothing of recent mean rewards; this is a simple
+        # bandit value estimate, not Q-learning or a state/action model.
         self.strategy_values[strategy] = (
-            (1.0 - self.learning_rate) * previous_value
-            + self.learning_rate * target_value
+            0.9 * self.strategy_values[strategy] + 0.1 * average_reward
         )
 
-    def _normalized_reward(self, parent_fitness: float, trial_fitness: float) -> float:
-        """Return a bounded relative improvement reward for min or max."""
+    def _reward(self, parent_fitness: float, trial_fitness: float) -> float:
+        """Return positive fitness improvement for either optimization sense."""
         if self.problem.minmax == "min":
-            improvement = parent_fitness - trial_fitness
-        else:
-            improvement = trial_fitness - parent_fitness
+            return max(0.0, float(parent_fitness - trial_fitness))
+        return max(0.0, float(trial_fitness - parent_fitness))
 
-        if improvement <= 0.0:
-            return 0.0
-
-        scale = max(abs(float(parent_fitness)), 1.0)
-        return float(np.clip(improvement / scale, 0.0, 1.0))
-
-    def _sample_donors(self, target_index: int, count: int) -> list[np.ndarray]:
-        """
-        Sample distinct donor vectors from the population and archive.
-
-        The target individual is excluded. Archive members are historical
-        solutions and therefore remain eligible as difference-vector donors.
-        """
+    def _sample_donors(
+        self,
+        target_index: int,
+        count: int,
+    ) -> list[np.ndarray]:
+        """Sample distinct donor entries from the population and archive."""
         candidates = [
             agent.solution
             for index, agent in enumerate(self.pop)
@@ -217,7 +195,7 @@ class ARDE(Optimizer):
         target_index: int,
         scaling_factor: float,
     ) -> np.ndarray:
-        """Apply one of the five configured differential mutation strategies."""
+        """Apply one of the five differential mutation strategies."""
         target = self.pop[target_index].solution
         best = self.g_best.solution
         factor = scaling_factor
@@ -250,7 +228,7 @@ class ARDE(Optimizer):
         mutant: np.ndarray,
         crossover_rate: float,
     ) -> np.ndarray:
-        """Apply binomial crossover and guarantee at least one mutant gene."""
+        """Apply binomial crossover and force at least one mutant component."""
         mask = self.generator.random(self.problem.n_dims) < crossover_rate
         forced_index = int(self.generator.integers(0, self.problem.n_dims))
         mask[forced_index] = True
