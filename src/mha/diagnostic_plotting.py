@@ -530,6 +530,7 @@ class DiagnosticPlotter:
         convergence_data: Mapping[str, Any],
         output_dir: str | Path,
         *,
+        diagnostic_algorithm: str | None = None,
         dimensions: Sequence[int] = (0, 1),
         color_by: str = "fe",
         show_population_std: bool = True,
@@ -537,22 +538,78 @@ class DiagnosticPlotter:
         formats: Iterable[str] = ("svg", "png"),
         dpi: int = 300,
     ) -> dict[str, Any]:
-        """Render available trial diagnostics and one convergence plot per algorithm/problem.
+        """Render diagnostics only for the proposed algorithm.
 
         Search-history and population-fitness plots are generated per Trial.
         Single-algorithm convergence plots use the common-FE aggregate across
-        successful independent Trials, not an arbitrarily selected seed.
+        successful independent Trials. If multiple algorithms have diagnostic
+        streams, the proposed algorithm must be selected explicitly.
         """
         if not isinstance(campaign, Mapping):
             raise TypeError("campaign must be a mapping.")
         if not isinstance(convergence_data, Mapping):
             raise TypeError("convergence_data must be a mapping.")
+        if diagnostic_algorithm is not None and (
+            not isinstance(diagnostic_algorithm, str)
+            or not diagnostic_algorithm.strip()
+        ):
+            raise ValueError("diagnostic_algorithm must be a non-empty string or None.")
+
         experiments = campaign.get("experiments")
         if not isinstance(experiments, list):
             raise ValueError("campaign.experiments must be a list.")
         convergence_records = convergence_data.get("records")
         if not isinstance(convergence_records, list):
             raise ValueError("convergence_data.records must be a list.")
+
+        # Infer the proposed algorithm only when the campaign is unambiguous.
+        diagnostic_candidates: set[str] = set()
+        convergence_candidates: set[str] = set()
+        for experiment in experiments:
+            if not isinstance(experiment, Mapping):
+                continue
+            trials = experiment.get("trials")
+            if not isinstance(trials, list):
+                continue
+            for trial in trials:
+                if not isinstance(trial, Mapping):
+                    continue
+                configuration = trial.get("configuration")
+                if not isinstance(configuration, Mapping):
+                    continue
+                algorithm_name = configuration.get("algorithm_name")
+                if not isinstance(algorithm_name, str) or not algorithm_name.strip():
+                    continue
+                try:
+                    diagnostic_payload = cls._diagnostics(trial)
+                except (TypeError, ValueError):
+                    continue
+                available = diagnostic_payload.get("available", {})
+                if isinstance(available, Mapping) and (
+                    available.get("search_history")
+                    or available.get("population_fitness")
+                ):
+                    diagnostic_candidates.add(algorithm_name)
+
+        for record in convergence_records:
+            if not isinstance(record, Mapping):
+                continue
+            algorithm = record.get("algorithm")
+            if isinstance(algorithm, Mapping):
+                algorithm_name = algorithm.get("name")
+                if isinstance(algorithm_name, str) and algorithm_name.strip():
+                    convergence_candidates.add(algorithm_name)
+
+        if diagnostic_algorithm is None:
+            candidates = diagnostic_candidates or convergence_candidates
+            if len(candidates) > 1:
+                raise ValueError(
+                    "Multiple algorithms are present. Set diagnostic_algorithm "
+                    "to the proposed algorithm name to avoid plotting baselines."
+                )
+            selected_algorithm = next(iter(candidates)) if candidates else None
+        else:
+            selected_algorithm = diagnostic_algorithm.strip()
 
         destination = Path(output_dir)
         destination.mkdir(parents=True, exist_ok=True)
@@ -565,7 +622,9 @@ class DiagnosticPlotter:
                     "reason": "Experiment record is invalid.",
                 })
                 continue
-            experiment_id = cls._slug(experiment.get("experiment_id", f"experiment_{experiment_index}"))
+            experiment_id = cls._slug(
+                experiment.get("experiment_id", f"experiment_{experiment_index}")
+            )
             trials = experiment.get("trials")
             if not isinstance(trials, list):
                 skipped_trials.append({
@@ -581,6 +640,13 @@ class DiagnosticPlotter:
                         "reason": "Trial record is invalid.",
                     })
                     continue
+                configuration = trial.get("configuration")
+                algorithm_name = (
+                    configuration.get("algorithm_name")
+                    if isinstance(configuration, Mapping) else None
+                )
+                if selected_algorithm is None or algorithm_name != selected_algorithm:
+                    continue
                 try:
                     output = cls.plot_trial(
                         trial,
@@ -592,10 +658,13 @@ class DiagnosticPlotter:
                         dpi=dpi,
                     )
                 except (TypeError, ValueError) as exc:
+                    identity = trial.get("identity")
                     skipped_trials.append({
                         "experiment_id": experiment_id,
-                        "trial_id": (trial.get("identity") or {}).get("trial_id")
-                        if isinstance(trial.get("identity"), Mapping) else None,
+                        "trial_id": (
+                            identity.get("trial_id")
+                            if isinstance(identity, Mapping) else None
+                        ),
                         "reason": str(exc),
                     })
                     continue
@@ -605,6 +674,12 @@ class DiagnosticPlotter:
         convergence_outputs = []
         skipped_convergence = []
         for index, record in enumerate(convergence_records):
+            algorithm = record.get("algorithm") if isinstance(record, Mapping) else None
+            algorithm_name = (
+                algorithm.get("name") if isinstance(algorithm, Mapping) else None
+            )
+            if selected_algorithm is None or algorithm_name != selected_algorithm:
+                continue
             try:
                 output = cls.plot_single_algorithm_convergence(
                     record,
@@ -628,6 +703,7 @@ class DiagnosticPlotter:
         )
         return {
             "output_dir": str(destination),
+            "diagnostic_algorithm": selected_algorithm,
             "trial_diagnostics": trial_outputs,
             "single_algorithm_convergence": convergence_outputs,
             "skipped_trials": skipped_trials,
@@ -640,4 +716,3 @@ class DiagnosticPlotter:
                 "total_plot_file_count": trial_file_count + convergence_file_count,
             },
         }
-
