@@ -335,14 +335,14 @@ def test_export_supports_missing_optional_analysis_outputs(tmp_path):
     assert output.suffix == ".xlsx"
     workbook = load_workbook(output, read_only=True)
     assert workbook.sheetnames == [
-        "Campaign Summary",
-        "Experiment Metadata",
-        "Trial Results",
-        "Descriptive Stats",
         "Publication Descriptive",
         "Pairwise Wilcoxon",
         "Friedman Ranks",
         "Performance Summary",
+        "Campaign Summary",
+        "Experiment Metadata",
+        "Trial Results",
+        "Descriptive Stats",
     ]
 
 
