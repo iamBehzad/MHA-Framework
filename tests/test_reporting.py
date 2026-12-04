@@ -138,7 +138,7 @@ def test_does_not_extrapolate_beyond_earliest_trial_termination():
     assert len(record["trials"][1]["curve"]) == 2
 
 
-def test_excludes_incomplete_experiments_and_non_successful_trials():
+def test_includes_valid_trials_from_incomplete_experiments():
     campaign = make_campaign([
         make_experiment(
             "complete",
@@ -151,16 +151,17 @@ def test_excludes_incomplete_experiments_and_non_successful_trials():
             "incomplete",
             [make_trial(3, [(1, 100.0), (2, 90.0)])],
             audit_complete=False,
+            load_errors=["One other expected Trial could not be loaded."],
         ),
     ])
 
     result = ConvergenceAnalyzer.analyze_campaign(campaign)
 
-    assert result["summary"]["included_trial_count"] == 1
-    assert result["summary"]["excluded_record_count"] == 2
+    assert result["summary"]["included_trial_count"] == 2
+    assert result["summary"]["excluded_record_count"] == 1
     assert len(result["records"]) == 1
-    assert result["records"][0]["trial_count"] == 1
-    assert result["records"][0]["summary"][0]["standard_deviation"] is None
+    assert result["records"][0]["trial_count"] == 2
+    assert result["records"][0]["summary"][0]["standard_deviation"] is not None
 
 
 def test_keeps_maximization_fitness_in_original_orientation():
@@ -231,6 +232,21 @@ def test_rejects_malformed_convergence_curve_without_aborting_campaign():
     assert result["summary"]["included_trial_count"] == 1
     assert result["summary"]["excluded_record_count"] == 1
     assert result["records"][0]["trial_count"] == 1
+
+
+def test_rejects_convergence_curve_with_missing_fe_values():
+    campaign = make_campaign([
+        make_experiment(
+            "missing_fe",
+            [make_trial(1, [(1, 5.0), (3, 4.0)])],
+        )
+    ])
+
+    result = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert result["summary"]["included_trial_count"] == 0
+    assert result["summary"]["excluded_record_count"] == 1
+    assert result["records"] == []
 
 
 def test_rejects_convergence_curve_that_does_not_start_at_one():
