@@ -147,12 +147,16 @@ class ConvergenceAnalyzer:
 
             required_algorithm = {
                 key: algorithm.get(key)
-                for key in ("name", "module", "class", "parameters")
+                for key in (
+                    "name", "module", "class", "package",
+                    "parameters", "source",
+                )
             }
             required_problem = {
                 key: problem.get(key)
                 for key in (
-                    "name", "objective", "minmax", "dimension", "bounds"
+                    "name", "category", "objective", "minmax",
+                    "dimension", "bounds", "metadata",
                 )
             }
 
