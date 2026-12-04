@@ -187,7 +187,10 @@ def test_log_scale_omits_only_invalid_standard_deviation_band(tmp_path):
     assert Path(result["files"][0]["path"]).is_file()
 
 
-def test_log_scale_annotates_omitted_standard_deviation_band(tmp_path):
+def test_log_scale_annotates_omitted_standard_deviation_band(tmp_path, monkeypatch):
+    from matplotlib import rcParams
+
+    monkeypatch.setitem(rcParams, "svg.fonttype", "none")
     first = make_record("ARDE", [2.0, 3.0])
     first["summary"][0]["standard_deviation"] = 2.5
     result = ConvergencePlotter.plot_campaign(
@@ -208,7 +211,10 @@ def test_log_scale_annotates_omitted_standard_deviation_band(tmp_path):
     assert "std" in svg
 
 
-def test_log_scale_can_disable_standard_deviation_bands(tmp_path):
+def test_log_scale_can_disable_standard_deviation_bands(tmp_path, monkeypatch):
+    from matplotlib import rcParams
+
+    monkeypatch.setitem(rcParams, "svg.fonttype", "none")
     first = make_record("ARDE", [2.0, 3.0])
     first["summary"][0]["standard_deviation"] = 2.5
     result = ConvergencePlotter.plot_campaign(
