@@ -1558,9 +1558,19 @@ class PairwiseStatisticalComparisonPlotter:
                 counts = [item.get(key) for key in (
                     "algorithm_a_wins", "ties", "algorithm_b_wins"
                 )]
-                if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
-                       for value in counts) or sum(counts) != len(problem_ids):
-                    raise ValueError(f"Invalid win/tie/loss counts for {pair_id!r}.")
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int) or value < 0
+                    for value in counts
+                ):
+                    raise ValueError(
+                        f"Invalid win/tie/loss counts for {pair_id!r}; "
+                        "counts must be non-negative integers."
+                    )
+                if sum(counts) != len(problem_ids):
+                    raise ValueError(
+                        f"Win/tie/loss counts do not match complete problems "
+                        f"for {pair_id!r}."
+                    )
                 pair_data[pair_id] = {
                     "algorithm_a": left_id,
                     "algorithm_b": right_id,
