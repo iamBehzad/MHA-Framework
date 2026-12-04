@@ -8,6 +8,7 @@ requested.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from math import isfinite
 from numbers import Integral, Real
@@ -324,14 +325,14 @@ class DiagnosticRecorder:
                     and bool(self._population_fitness),
                     "agent_trajectory": trajectory_available,
                 },
-                "search_history": [dict(item) for item in self._search_history],
+                "search_history": [deepcopy(item) for item in self._search_history],
                 "population_fitness": [
-                    dict(item) for item in self._population_fitness
+                    deepcopy(item) for item in self._population_fitness
                 ],
                 "agent_trajectory": [
                     {
                         "iteration": item["iteration"],
-                        "agents": [dict(agent) for agent in item["agents"]],
+                        "agents": [deepcopy(agent) for agent in item["agents"]],
                     }
                     for item in self._agent_trajectory
                 ],
