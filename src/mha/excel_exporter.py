@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from statistics import median
 from copy import copy
 from pathlib import Path
 from typing import Any
@@ -600,9 +601,7 @@ class ExcelExporter:
                 significant = adjusted is not None and adjusted <= alpha
                 winner = "="
                 if significant:
-                    median_diff = sorted(item["differences"])[
-                        len(item["differences"]) // 2
-                    ]
+                    median_diff = median(item["differences"])
                     winner = "+" if median_diff < 0 else "-"
                 rows.append([
                     item["problem"],
@@ -614,6 +613,29 @@ class ExcelExporter:
                     winner if adjusted is not None else "—",
                     item["status"] + (f": {item['reason']}" if item["reason"] else ""),
                 ])
+
+        # Compact cross-problem win/tie/loss totals for each baseline.
+        comparisons = sorted({
+            row[1] for row in rows
+        })
+        for comparison in comparisons:
+            selected = [
+                row for row in rows
+                if row[1] == comparison and row[6] in ("+", "=", "-")
+            ]
+            wins = sum(row[6] == "+" for row in selected)
+            ties = sum(row[6] == "=" for row in selected)
+            losses = sum(row[6] == "-" for row in selected)
+            rows.append([
+                "TOTAL (problems)",
+                comparison,
+                f"+{wins} / ={ties} / -{losses}",
+                None,
+                None,
+                None,
+                None,
+                f"Valid comparisons: {len(selected)}",
+            ])
         return rows
 
     @classmethod
