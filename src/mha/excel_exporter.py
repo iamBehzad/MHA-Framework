@@ -1,8 +1,9 @@
-"""Export audited campaign analysis results to a multi-sheet Excel workbook."""
+"""Export concise, paper-friendly campaign reports to Excel."""
 
 from __future__ import annotations
 
 import json
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +13,7 @@ from openpyxl.utils import get_column_letter
 
 
 class ExcelExporter:
-    """Export outputs from the existing MHA analysis pipeline.
-
-    This class only formats and writes data. It does not recalculate
-    descriptive statistics, comparison matrices, or statistical tests.
-    """
+    """Format existing analysis outputs without recalculating statistics."""
 
     @staticmethod
     def _json(value: Any) -> str | None:
@@ -40,6 +37,7 @@ class ExcelExporter:
         title: str,
         headers: list[str],
         rows: list[list[Any]],
+        bold_cells: set[tuple[int, int]] | None = None,
     ) -> None:
         sheet = workbook.create_sheet(title=title)
         sheet.append(headers)
@@ -54,18 +52,38 @@ class ExcelExporter:
         for cell in sheet[1]:
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="1F4E78")
-            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.alignment = Alignment(
+                horizontal="center", vertical="center", wrap_text=True
+            )
 
         for column_cells in sheet.columns:
             index = column_cells[0].column
-            lengths = [len(str(cell.value)) for cell in column_cells if cell.value is not None]
+            lengths = [
+                len(str(cell.value))
+                for cell in column_cells
+                if cell.value is not None
+            ]
             sheet.column_dimensions[get_column_letter(index)].width = min(
-                max(max(lengths, default=10) + 2, 12), 42
+                max(max(lengths, default=10) + 2, 12), 32
             )
 
         for row in sheet.iter_rows(min_row=2):
             for cell in row:
                 cell.alignment = Alignment(vertical="top")
+
+        for row_index, column_index in bold_cells or set():
+            if (
+                2 <= row_index <= sheet.max_row
+                and 1 <= column_index <= sheet.max_column
+            ):
+                font = copy(sheet.cell(row_index, column_index).font)
+                font.bold = True
+                sheet.cell(row_index, column_index).font = font
+
+    @staticmethod
+    def _short_name(algorithm_id: str, algorithms: dict) -> str:
+        metadata = algorithms.get(algorithm_id) or {}
+        return str(metadata.get("name") or algorithm_id)
 
     @classmethod
     def _experiment_rows(cls, campaign: dict) -> list[list[Any]]:
@@ -76,35 +94,22 @@ class ExcelExporter:
             audit = experiment.get("audit") or {}
             algorithm = metadata.get("algorithm") or {}
             problem = metadata.get("problem") or {}
-            package = algorithm.get("package") or {}
             budget = metadata.get("budget") or {}
             trials = metadata.get("trials") or {}
             execution_summary = result.get("execution_summary") or {}
 
             rows.append([
-                experiment.get("campaign_id"),
-                experiment.get("experiment_id"),
                 algorithm.get("name"),
-                algorithm.get("class"),
-                algorithm.get("module"),
-                cls._json(algorithm.get("parameters")),
-                package.get("name"),
-                package.get("version"),
                 problem.get("name"),
-                problem.get("category"),
+                problem.get("dimension"),
                 problem.get("objective"),
                 problem.get("minmax"),
-                problem.get("dimension"),
-                cls._json(problem.get("bounds")),
-                budget.get("type"),
+                cls._json(algorithm.get("parameters")),
                 budget.get("max_fe"),
-                budget.get("termination_policy"),
-                cls._json(trials.get("seeds")),
-                result.get("status"),
+                len(trials.get("seeds") or []),
                 execution_summary.get("successful_trials"),
+                result.get("status"),
                 audit.get("is_complete"),
-                cls._json(audit.get("warnings")),
-                cls._json(experiment.get("load_errors")),
             ])
         return rows
 
@@ -121,10 +126,7 @@ class ExcelExporter:
                 execution = trial.get("execution") or {}
                 optimization = trial.get("optimization") or {}
                 budget = trial.get("budget") or {}
-                diagnostics = trial.get("diagnostics") or {}
                 rows.append([
-                    experiment.get("campaign_id"),
-                    experiment.get("experiment_id"),
                     algorithm,
                     problem,
                     identity.get("trial_id"),
@@ -132,13 +134,7 @@ class ExcelExporter:
                     execution.get("status"),
                     execution.get("runtime_seconds"),
                     optimization.get("best_fitness"),
-                    cls._json(optimization.get("best_solution")),
-                    budget.get("requested_fe"),
                     budget.get("actual_fe"),
-                    budget.get("internal_fe"),
-                    diagnostics.get("tracker_best_fitness"),
-                    diagnostics.get("tracker_fe_count"),
-                    trial.get("error"),
                 ])
         return rows
 
@@ -148,33 +144,90 @@ class ExcelExporter:
         for record in aggregation.get("records", []):
             algorithm = record.get("algorithm") or {}
             problem = record.get("problem") or {}
-            counts = record.get("trial_counts") or {}
             rows.append([
                 algorithm.get("name"),
                 problem.get("name"),
-                problem.get("objective"),
-                problem.get("minmax"),
-                problem.get("dimension"),
-                record.get("expected_trial_count"),
-                record.get("loaded_trial_count"),
                 record.get("successful_trial_count"),
-                counts.get("failed"),
-                counts.get("cancelled"),
-                counts.get("interrupted"),
                 record.get("mean_fitness"),
                 record.get("standard_deviation_fitness"),
                 record.get("median_fitness"),
                 record.get("minimum_fitness"),
                 record.get("maximum_fitness"),
                 record.get("iqr_fitness"),
-                record.get("best_fitness"),
-                record.get("worst_fitness"),
-                cls._json(record.get("seeds")),
-                record.get("complete_experiment_count"),
-                record.get("incomplete_experiment_count"),
-                record.get("unknown_audit_experiment_count"),
             ])
         return rows
+
+    @staticmethod
+    def _best_value_cells(
+        rows: list[list[Any]],
+        algorithm_start_column: int,
+        direction_column: int,
+    ) -> set[tuple[int, int]]:
+        """Return worksheet coordinates for best values in each problem row."""
+        bold = set()
+        for row_index, row in enumerate(rows, start=2):
+            direction = str(row[direction_column - 1] or "min").lower()
+            values = [
+                (column_index, row[column_index - 1])
+                for column_index in range(
+                    algorithm_start_column, len(row) + 1
+                )
+                if isinstance(row[column_index - 1], (int, float))
+                and not isinstance(row[column_index - 1], bool)
+            ]
+            if not values:
+                continue
+            best = (
+                max(value for _, value in values)
+                if direction == "max"
+                else min(value for _, value in values)
+            )
+            for column_index, value in values:
+                if value == best:
+                    bold.add((row_index, column_index))
+        return bold
+
+    @classmethod
+    def _descriptive_best_cells(
+        cls, aggregation: dict
+    ) -> set[tuple[int, int]]:
+        groups: dict[str, list[tuple[int, dict]]] = {}
+        for row_index, record in enumerate(
+            aggregation.get("records", []), start=2
+        ):
+            problem = record.get("problem") or {}
+            groups.setdefault(str(problem.get("name")), []).append(
+                (row_index, record)
+            )
+
+        bold = set()
+        for records in groups.values():
+            direction = str(
+                (records[0][1].get("problem") or {}).get("minmax") or "min"
+            ).lower()
+            for field, column in (
+                ("mean_fitness", 4),
+                ("median_fitness", 6),
+            ):
+                available = [
+                    (row_index, record.get(field))
+                    for row_index, record in records
+                    if isinstance(record.get(field), (int, float))
+                    and not isinstance(record.get(field), bool)
+                ]
+                if not available:
+                    continue
+                best = (
+                    max(value for _, value in available)
+                    if direction == "max"
+                    else min(value for _, value in available)
+                )
+                bold.update(
+                    (row_index, column)
+                    for row_index, value in available
+                    if value == best
+                )
+        return bold
 
     @classmethod
     def _comparison_data(
@@ -183,81 +236,111 @@ class ExcelExporter:
         algorithms = comparison.get("algorithms") or {}
         problems = comparison.get("problems") or {}
         algorithm_ids = sorted(algorithms)
-        headers = ["Problem", "Objective", "Direction"] + [
-            (algorithms[algorithm_id] or {}).get("name", algorithm_id)
+        headers = ["Problem", "Direction"] + [
+            cls._short_name(algorithm_id, algorithms)
             for algorithm_id in algorithm_ids
         ]
 
         matrix_rows = []
-        for problem_id, values in sorted((comparison.get("fitness_matrix") or {}).items()):
+        for problem_id, values in sorted(
+            (comparison.get("fitness_matrix") or {}).items()
+        ):
             problem = problems.get(problem_id) or {}
             matrix_rows.append([
                 problem.get("name", problem_id),
-                problem.get("objective"),
-                problem.get("minmax"),
+                problem.get("minmax", "min"),
                 *[values.get(algorithm_id) for algorithm_id in algorithm_ids],
             ])
 
         eligibility_rows = []
         for item in comparison.get("problem_eligibility", []):
             problem = problems.get(item.get("problem_id")) or {}
+            issues = []
+            for key, label in (
+                ("missing_algorithms", "missing"),
+                ("algorithms_without_success", "no successful trials"),
+                ("audit_incomplete_algorithms", "audit incomplete"),
+            ):
+                names = item.get(key) or []
+                if names:
+                    issues.append(
+                        label + ": " + ", ".join(
+                            cls._short_name(name, algorithms) for name in names
+                        )
+                    )
+            if item.get("protocol_mismatch"):
+                issues.append("protocol mismatch")
+            if item.get("seed_mismatch"):
+                issues.append("seed mismatch")
+            reasons = item.get("reasons") or []
             eligibility_rows.append([
                 problem.get("name", item.get("problem_id")),
                 item.get("is_complete"),
-                cls._json(item.get("missing_algorithms")),
-                cls._json(item.get("algorithms_without_success")),
-                cls._json(item.get("audit_incomplete_algorithms")),
-                item.get("protocol_mismatch"),
-                item.get("seed_mismatch"),
-                cls._json(item.get("reasons")),
+                "; ".join(issues) or "—",
+                "; ".join(str(reason) for reason in reasons) or "—",
             ])
         return headers, matrix_rows, eligibility_rows
 
     @classmethod
-    def _statistics_sheets(cls, statistics: dict) -> dict[str, tuple[list[str], list[list[Any]]]]:
+    def _statistics_sheets(
+        cls, statistics: dict, comparison: dict | None = None
+    ) -> dict[str, tuple[list[str], list[list[Any]]]]:
         sheets = {}
+        algorithms = (comparison or {}).get("algorithms") or {}
 
         friedman = statistics.get("friedman") or {}
         sheets["Friedman"] = (
-            ["Test", "Status", "Problems", "Algorithms", "Statistic", "P-value",
-             "Degrees of Freedom", "Kendall W", "Significant", "Reason"],
-            [[friedman.get(key) for key in (
-                "test", "status", "problem_count", "algorithm_count",
-                "statistic", "p_value", "degrees_of_freedom", "kendall_w",
-                "significant", "reason"
-            )]],
+            ["Status", "Problems", "Algorithms", "Chi-square", "df", "p-value", "Kendall W"],
+            [[
+                friedman.get("status"),
+                friedman.get("problem_count"),
+                friedman.get("algorithm_count"),
+                friedman.get("statistic"),
+                friedman.get("degrees_of_freedom"),
+                friedman.get("p_value"),
+                friedman.get("kendall_w"),
+            ]],
         )
 
         wilcoxon = statistics.get("wilcoxon") or {}
         wilcoxon_rows = []
-        holm_comparisons = ((wilcoxon.get("holm") or {}).get("comparisons") or {})
-        for comparison_id, item in (wilcoxon.get("comparisons") or {}).items():
+        holm_comparisons = (
+            (wilcoxon.get("holm") or {}).get("comparisons") or {}
+        )
+        for comparison_id, item in (
+            wilcoxon.get("comparisons") or {}
+        ).items():
             holm = holm_comparisons.get(comparison_id) or {}
+            algorithm_a = item.get("algorithm_a")
+            algorithm_b = item.get("algorithm_b")
             wilcoxon_rows.append([
-                comparison_id, item.get("algorithm_a"), item.get("algorithm_b"),
-                item.get("status"), item.get("statistic"), item.get("p_value"),
-                item.get("holm_adjusted_p_value"), item.get("significant_uncorrected"),
-                item.get("significant_holm"), item.get("median_rank_difference_a_minus_b"),
-                holm.get("holm_order"),
+                f"{cls._short_name(algorithm_a, algorithms)} vs "
+                f"{cls._short_name(algorithm_b, algorithms)}",
+                item.get("statistic"),
+                item.get("p_value"),
+                item.get("holm_adjusted_p_value"),
+                item.get("significant_holm"),
             ])
         sheets["Wilcoxon Holm"] = (
-            ["Comparison", "Algorithm A", "Algorithm B", "Status", "Statistic",
-             "Raw P-value", "Holm Adjusted P-value", "Significant (raw)",
-             "Significant (Holm)", "Median Rank Difference", "Holm Order"],
+            ["Comparison", "W", "p-value", "Holm p-value", "Significant"],
             wilcoxon_rows,
         )
 
         nemenyi = statistics.get("nemenyi") or {}
         nemenyi_rows = []
-        for comparison_id, item in (nemenyi.get("comparisons") or {}).items():
+        for item in (nemenyi.get("comparisons") or {}).values():
+            algorithm_a = item.get("algorithm_a")
+            algorithm_b = item.get("algorithm_b")
             nemenyi_rows.append([
-                comparison_id, item.get("algorithm_a"), item.get("algorithm_b"),
-                item.get("average_rank_difference"), item.get("q_statistic"),
-                item.get("p_value"), item.get("significant"), item.get("status"),
+                f"{cls._short_name(algorithm_a, algorithms)} vs "
+                f"{cls._short_name(algorithm_b, algorithms)}",
+                item.get("average_rank_difference"),
+                item.get("q_statistic"),
+                item.get("p_value"),
+                item.get("significant"),
             ])
         sheets["Nemenyi"] = (
-            ["Comparison", "Algorithm A", "Algorithm B", "Average Rank Difference",
-             "Q Statistic", "P-value", "Significant", "Status"],
+            ["Comparison", "Rank Difference", "Q", "p-value", "Significant"],
             nemenyi_rows,
         )
 
@@ -265,26 +348,47 @@ class ExcelExporter:
         cd_rows = [
             ["Status", cd.get("status")],
             ["Critical Difference", cd.get("critical_difference")],
-            ["Reason", cd.get("reason")],
         ]
         for item in cd.get("average_ranks", []):
+            algorithm_id = item.get("algorithm_id")
             cd_rows.append([
-                "Average Rank: " + str(item.get("algorithm_id")),
+                "Average Rank: " + cls._short_name(algorithm_id, algorithms),
                 item.get("average_rank"),
             ])
         for index, group in enumerate(cd.get("groups", []), start=1):
-            cd_rows.append(["CD Group " + str(index), cls._json(group)])
+            names = [
+                cls._short_name(algorithm_id, algorithms)
+                for algorithm_id in group.get("algorithms", [])
+            ]
+            rank_range = (
+                f" ({group.get('start_rank'):.2f}–{group.get('end_rank'):.2f})"
+                if isinstance(group.get("start_rank"), (int, float))
+                and isinstance(group.get("end_rank"), (int, float))
+                else ""
+            )
+            cd_rows.append([
+                "CD Group " + str(index),
+                ", ".join(names) + rank_range,
+            ])
+        if cd.get("reason"):
+            cd_rows.append(["Reason", cd.get("reason")])
         sheets["CD Summary"] = (["Metric", "Value"], cd_rows)
 
         wtl = statistics.get("pairwise_win_tie_loss") or {}
         wtl_rows = []
-        for comparison_id, item in (wtl.get("comparisons") or {}).items():
+        for item in (wtl.get("comparisons") or {}).values():
+            algorithm_a = item.get("algorithm_a")
+            algorithm_b = item.get("algorithm_b")
             wtl_rows.append([
-                comparison_id, item.get("algorithm_a"), item.get("algorithm_a_wins"),
-                item.get("ties"), item.get("algorithm_b_wins"), item.get("problem_count"),
+                f"{cls._short_name(algorithm_a, algorithms)} vs "
+                f"{cls._short_name(algorithm_b, algorithms)}",
+                item.get("algorithm_a_wins"),
+                item.get("ties"),
+                item.get("algorithm_b_wins"),
+                item.get("problem_count"),
             ])
         sheets["Win Tie Loss"] = (
-            ["Comparison", "Algorithm A", "A Wins", "Ties", "B Wins", "Problems"],
+            ["Comparison", "A Wins", "Ties", "B Wins", "Problems"],
             wtl_rows,
         )
         return sheets
@@ -299,15 +403,14 @@ class ExcelExporter:
             problem = (record.get("problem") or {}).get("name")
             for point in record.get("summary", []):
                 summary_rows.append([
-                    algorithm, problem, record.get("trial_count"), point.get("fe"),
-                    point.get("mean"), point.get("median"), point.get("standard_deviation"),
-                    point.get("minimum"), point.get("maximum"), point.get("q1"),
-                    point.get("q3"), point.get("iqr"),
+                    algorithm, problem, point.get("fe"), record.get("trial_count"),
+                    point.get("mean"), point.get("median"),
+                    point.get("standard_deviation"), point.get("iqr"),
                 ])
             for trial in record.get("trials", []):
                 for point in trial.get("curve", []):
                     trial_rows.append([
-                        algorithm, problem, trial.get("trial_id"), trial.get("seed"),
+                        algorithm, problem, trial.get("trial_id"),
                         point.get("fe"), point.get("best_fitness"),
                     ])
         return summary_rows, trial_rows
@@ -325,7 +428,6 @@ class ExcelExporter:
         convergence: dict | None = None,
     ) -> Path:
         """Create an .xlsx workbook and return its absolute path."""
-
         if not isinstance(campaign, dict):
             raise TypeError("campaign must be a dictionary.")
         if not isinstance(aggregation, dict):
@@ -351,63 +453,78 @@ class ExcelExporter:
 
         workbook = Workbook()
         workbook.remove(workbook.active)
-        cls._write_sheet(workbook, "Campaign Summary", ["Metric", "Value"], summary_rows)
-
         cls._write_sheet(
-            workbook, "Experiment Metadata",
-            ["Campaign", "Experiment", "Algorithm", "Algorithm Class", "Algorithm Module",
-             "Parameters", "Package", "Package Version", "Problem", "Category",
-             "Objective", "Direction", "Dimension", "Bounds", "Budget Type", "Max FE",
-             "Termination Policy", "Seeds", "Experiment Status", "Successful Trials",
-             "Audit Complete", "Audit Warnings", "Load Errors"],
+            workbook, "Campaign Summary", ["Metric", "Value"], summary_rows
+        )
+        cls._write_sheet(
+            workbook,
+            "Experiment Metadata",
+            ["Algorithm", "Problem", "Dimension", "Objective", "Direction",
+             "Parameters", "Max FE", "Expected Trials", "Successful Trials",
+             "Status", "Audit Complete"],
             cls._experiment_rows(campaign),
         )
         cls._write_sheet(
-            workbook, "Trial Results",
-            ["Campaign", "Experiment", "Algorithm", "Problem", "Trial ID", "Seed",
-             "Status", "Runtime (s)", "Best Fitness", "Best Solution", "Requested FE",
-             "Actual FE", "Internal FE", "Tracker Best Fitness", "Tracker FE Count", "Error"],
+            workbook,
+            "Trial Results",
+            ["Algorithm", "Problem", "Trial", "Seed", "Status",
+             "Runtime (s)", "Best Fitness", "Actual FE"],
             cls._trial_rows(campaign),
         )
         cls._write_sheet(
-            workbook, "Descriptive Stats",
-            ["Algorithm", "Problem", "Objective", "Direction", "Dimension",
-             "Expected Trials", "Loaded Trials", "Successful Trials", "Failed",
-             "Cancelled", "Interrupted", "Mean", "Std", "Median", "Minimum",
-             "Maximum", "IQR", "Best", "Worst", "Seeds", "Complete Experiments",
-             "Incomplete Experiments", "Unknown Audit Experiments"],
+            workbook,
+            "Descriptive Stats",
+            ["Algorithm", "Problem", "N", "Mean", "Std", "Median",
+             "Minimum", "Maximum", "IQR"],
             cls._descriptive_rows(aggregation),
+            bold_cells=cls._descriptive_best_cells(aggregation),
         )
 
-        for label, comparison in (("Mean", mean_comparison), ("Median", median_comparison)):
+        for label, comparison in (
+            ("Mean", mean_comparison),
+            ("Median", median_comparison),
+        ):
             if comparison is None:
                 continue
             headers, matrix_rows, eligibility_rows = cls._comparison_data(comparison)
-            cls._write_sheet(workbook, label + " Comparison", headers, matrix_rows)
+            cls._write_sheet(
+                workbook, label + " Comparison", headers, matrix_rows,
+                bold_cells=cls._best_value_cells(
+                    matrix_rows, algorithm_start_column=3, direction_column=2
+                ),
+            )
             cls._write_sheet(
                 workbook, label + " Eligibility",
-                ["Problem", "Complete", "Missing Algorithms", "Algorithms Without Success",
-                 "Audit-Incomplete Algorithms", "Protocol Mismatch", "Seed Mismatch", "Reasons"],
+                ["Problem", "Complete", "Issues", "Reason"],
                 eligibility_rows,
             )
 
-        for label, statistics in (("Mean", mean_statistics), ("Median", median_statistics)):
+        for label, statistics in (
+            ("Mean", mean_statistics),
+            ("Median", median_statistics),
+        ):
             if statistics is None:
                 continue
-            for name, (headers, rows) in cls._statistics_sheets(statistics).items():
-                cls._write_sheet(workbook, (label + " " + name)[:31], headers, rows)
+            comparison = (
+                mean_comparison if label == "Mean" else median_comparison
+            )
+            for name, (headers, rows) in cls._statistics_sheets(
+                statistics, comparison
+            ).items():
+                cls._write_sheet(
+                    workbook, (label + " " + name)[:31], headers, rows
+                )
 
         if convergence is not None:
             summary_rows, trial_rows = cls._convergence_data(convergence)
             cls._write_sheet(
                 workbook, "Convergence Summary",
-                ["Algorithm", "Problem", "Trials", "FE", "Mean", "Median", "Std",
-                 "Minimum", "Maximum", "Q1", "Q3", "IQR"],
+                ["Algorithm", "Problem", "FE", "N", "Mean", "Median", "Std", "IQR"],
                 summary_rows,
             )
             cls._write_sheet(
                 workbook, "Convergence Trials",
-                ["Algorithm", "Problem", "Trial ID", "Seed", "FE", "Best Fitness"],
+                ["Algorithm", "Problem", "Trial", "FE", "Best Fitness"],
                 trial_rows,
             )
 
