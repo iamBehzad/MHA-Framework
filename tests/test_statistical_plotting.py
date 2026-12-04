@@ -474,3 +474,62 @@ def test_pairwise_plot_rejects_inconsistent_descriptive_counts(tmp_path):
         PairwiseStatisticalComparisonPlotter.plot(
             make_prepared(), analysis, tmp_path, formats=("svg",)
         )
+
+
+
+def test_pairwise_plot_inferential_mode_reports_effect_size(tmp_path):
+    prepared = make_prepared()
+    prepared["problem_ids"] = [f"p{i}" for i in range(1, 9)]
+    prepared["rank_matrix"] = [[1.0, 2.0, 3.0] for _ in range(8)]
+    pairs = {
+        "algo_a__vs__algo_b": ("algo_a", "algo_b"),
+        "algo_a__vs__algo_c": ("algo_a", "algo_c"),
+        "algo_b__vs__algo_c": ("algo_b", "algo_c"),
+    }
+    wilcoxon_comparisons = {}
+    wtl_comparisons = {}
+    for pair_id, (algorithm_a, algorithm_b) in pairs.items():
+        wilcoxon_comparisons[pair_id] = {
+            "algorithm_a": algorithm_a,
+            "algorithm_b": algorithm_b,
+            "p_value": 0.001,
+            "holm_adjusted_p_value": 0.003,
+            "significant_holm": True,
+        }
+        wtl_comparisons[pair_id] = {
+            "algorithm_a": algorithm_a,
+            "algorithm_b": algorithm_b,
+            "algorithm_a_wins": 8,
+            "ties": 0,
+            "algorithm_b_wins": 0,
+            "problem_count": 8,
+        }
+    analysis = {
+        "alpha": 0.05,
+        "wilcoxon": {
+            "status": "available",
+            "test": "wilcoxon_signed_rank",
+            "alpha": 0.05,
+            "holm": {"method": "holm"},
+            "comparison_count": 3,
+            "comparisons": wilcoxon_comparisons,
+        },
+        "pairwise_win_tie_loss": {
+            "status": "available",
+            "unit": "problem",
+            "comparison_count": 3,
+            "comparisons": wtl_comparisons,
+        },
+    }
+
+    result = PairwiseStatisticalComparisonPlotter.plot(
+        prepared, analysis, tmp_path, formats=("svg",)
+    )
+
+    assert result["mode"] == "inferential"
+    assert result["summary"]["mode"] == "inferential"
+    assert result["summary"]["effect_size"] == "paired_rank_biserial"
+    assert result["matrix"][0][1]["rank_biserial_effect"] == 1.0
+    assert result["matrix"][1][0]["rank_biserial_effect"] == -1.0
+    assert "r_rb" in result["matrix"][0][1]["text"]
+    assert Path(result["files"][0]["path"]).is_file()
