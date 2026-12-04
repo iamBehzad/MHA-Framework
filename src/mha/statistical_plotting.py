@@ -1486,7 +1486,7 @@ class ViolinPlotter(BoxPlotter):
 
 
 class PairwiseStatisticalComparisonPlotter:
-    """Render Holm-adjusted Wilcoxon and descriptive W/T/L in one matrix."""
+    """Render descriptive or inferential pairwise algorithm comparisons."""
 
     SUPPORTED_FORMATS = frozenset({"png", "svg"})
     PALETTE = (
@@ -2083,6 +2083,7 @@ class PairwiseStatisticalComparisonPlotter:
 
         return {
             "campaign_id": campaign_id,
+            "mode": "inferential",
             "alpha": alpha,
             "test": "wilcoxon_signed_rank",
             "multiple_comparison_correction": "holm",
@@ -2102,6 +2103,8 @@ class PairwiseStatisticalComparisonPlotter:
                 "algorithm_count": len(ordered_ids),
                 "complete_problem_count": len(problem_ids),
                 "pairwise_comparison_count": len(normalized),
+                "mode": "inferential",
+                "effect_size": "paired_rank_biserial",
                 "holm_significant_pair_count": sum(
                     item["significant_holm"] for item in normalized.values()
                 ),
