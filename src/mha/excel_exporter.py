@@ -339,8 +339,20 @@ class ExcelExporter:
                 item.get("p_value"),
                 item.get("significant"),
             ])
+        if not nemenyi_rows:
+            nemenyi_rows.append([
+                "—", None, None, None, None,
+                nemenyi.get("status", "not_available"),
+                nemenyi.get("reason"),
+            ])
+        else:
+            # Keep the availability state visible without repeating it on every row.
+            nemenyi_rows = [
+                [*row, "available", None] for row in nemenyi_rows
+            ]
         sheets["Nemenyi"] = (
-            ["Comparison", "Rank Difference", "Q", "p-value", "Significant"],
+            ["Comparison", "Rank Difference", "Q", "p-value",
+             "Significant", "Status", "Reason"],
             nemenyi_rows,
         )
 
