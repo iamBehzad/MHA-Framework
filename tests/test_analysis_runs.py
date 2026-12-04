@@ -565,7 +565,7 @@ def test_analysis_run_persists_average_rank_artifacts(
 
     manifest = result["manifest"]
     assert manifest["configuration"]["analyses"] == [
-        "convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison"
+        "convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison", "runtime_comparison"
     ]
     assert manifest["configuration"]["comparison_statistic"] == "mean_fitness"
     assert manifest["summary"]["average_rank"]["status"] == "available"
@@ -623,6 +623,13 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert manifest["artifacts"]["critical_difference_plots"][0]["path"] == (
         "plots/critical_difference/overview/critical_difference.svg"
     )
+    assert manifest["summary"]["runtime_comparison"]["status"] == "not_available"
+    assert manifest["artifacts"]["runtime_comparison_data"] == (
+        "runtime_comparison_data.json"
+    )
+    assert manifest["artifacts"]["runtime_comparison_plot_data"] == (
+        "runtime_comparison.json"
+    )
 
     run_dir = Path(result["run_dir"])
     assert (run_dir / "comparison.json").is_file()
@@ -635,6 +642,8 @@ def test_analysis_run_persists_average_rank_artifacts(
     assert (run_dir / "statistical_analysis.json").is_file()
     assert (run_dir / "critical_difference_diagram.json").is_file()
     assert (run_dir / "pairwise_statistical_comparison.json").is_file()
+    assert (run_dir / "runtime_comparison_data.json").is_file()
+    assert (run_dir / "runtime_comparison.json").is_file()
 
 
 def test_analysis_run_warns_when_average_rank_is_not_available(
