@@ -627,7 +627,6 @@ class TrialRunner:
                 minmax=minmax,
             )
             if self.diagnostic_config is not None
-            and self.diagnostic_config.search_history
             else None
         )
 
