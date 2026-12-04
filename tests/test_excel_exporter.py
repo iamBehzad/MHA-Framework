@@ -238,8 +238,9 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
     assert workbook["Mean Friedman"]["F2"].value == 0.04
     assert workbook["Mean Wilcoxon Holm"].max_column == 5
     assert workbook["Mean Wilcoxon Holm"]["A2"].value == "A vs B"
-    assert workbook["Mean Nemenyi"].max_column == 5
+    assert workbook["Mean Nemenyi"].max_column == 7
     assert workbook["Mean Nemenyi"]["A2"].value == "A vs B"
+    assert workbook["Mean Nemenyi"]["F2"].value == "available"
     assert workbook["Mean CD Summary"]["A4"].value == "Average Rank: A"
     assert workbook["Mean CD Summary"]["B3"].value == 1.2
     assert workbook["Mean Win Tie Loss"].max_column == 5
@@ -251,6 +252,37 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
     assert styled["Mean Comparison"]["C2"].font.bold is True
     assert styled["Descriptive Stats"]["D2"].font.bold is True
     assert styled["Descriptive Stats"]["F2"].font.bold is True
+
+
+def test_export_explains_unavailable_nemenyi(tmp_path):
+    campaign, aggregation, comparison, statistics, _ = make_inputs()
+    statistics["friedman"]["significant"] = False
+    statistics["nemenyi"] = {
+        "status": "not_available",
+        "reason": "Friedman omnibus test was not significant.",
+        "comparisons": {},
+    }
+    statistics["critical_difference_diagram"] = {
+        "status": "not_available",
+        "reason": "Nemenyi result is not available; CD diagram was not generated.",
+        "critical_difference": None,
+        "average_ranks": [],
+        "groups": [],
+    }
+
+    output = ExcelExporter.export(
+        tmp_path / "unavailable.xlsx",
+        campaign,
+        aggregation,
+        mean_comparison=comparison,
+        mean_statistics=statistics,
+    )
+    workbook = load_workbook(output, data_only=True)
+    sheet = workbook["Mean Nemenyi"]
+    assert sheet.max_row == 2
+    assert sheet["F2"].value == "not_available"
+    assert sheet["G2"].value == "Friedman omnibus test was not significant."
+    assert workbook["Mean CD Summary"]["B2"].value == "not_available"
 
 
 def test_export_supports_missing_optional_analysis_outputs(tmp_path):
