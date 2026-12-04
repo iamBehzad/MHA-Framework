@@ -29,6 +29,7 @@ def make_statistical_analysis():
         "wilcoxon": {
             "test": "wilcoxon_signed_rank",
             "status": "available",
+            "holm": {"method": "holm"},
             "alpha": 0.05,
             "comparison_count": 3,
             "comparisons": {
