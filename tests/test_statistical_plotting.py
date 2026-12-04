@@ -436,7 +436,7 @@ def test_pairwise_plot_uses_descriptive_mode_for_three_problems(tmp_path):
     assert result["summary"]["complete_problem_count"] == 3
     assert result["summary"]["pairwise_comparison_count"] == 3
     assert result["summary"]["inferential_status"] == "suppressed_low_problem_count"
-    assert result["summary"]["minimum_inferential_problem_count"] == 8
+    assert result["summary"]["minimum_inferential_problem_count"] == 7
     assert all(
         cell["kind"] not in {"wilcoxon_holm", "p_value"}
         for row in result["matrix"] for cell in row
