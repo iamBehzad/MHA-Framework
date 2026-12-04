@@ -729,6 +729,70 @@ def test_wilcoxon_returns_pairwise_comparisons_and_holm():
     assert comparison["holm_adjusted_p_value"] is not None
 
 
+
+@pytest.mark.parametrize(
+    ("rank_matrix", "expected_p_value"),
+    [
+        (
+            [
+                [2.0, 1.0],
+                [2.0, 1.0],
+                [2.0, 1.0],
+                [2.0, 1.0],
+                [2.0, 1.0],
+            ],
+            0.025347318677468252,
+        ),
+        (
+            [
+                [2.0, 1.0],
+                [2.0, 1.0],
+                [2.0, 1.0],
+                [2.0, 1.0],
+                [1.5, 1.5],
+            ],
+            0.04550026389635839,
+        ),
+    ],
+)
+def test_wilcoxon_matches_numeric_reference_values(
+    rank_matrix,
+    expected_p_value,
+):
+    prepared = make_prepared_for_pairwise_tests(
+        algorithm_ids=[
+            "algorithm_A",
+            "algorithm_B",
+        ],
+        rank_matrix=rank_matrix,
+    )
+
+    result = StatisticalAnalyzer.wilcoxon(prepared)
+
+    comparison = result["comparisons"][
+        "algorithm_A__vs__algorithm_B"
+    ]
+
+    assert result["method"] == "approx"
+
+    assert comparison["statistic"] == pytest.approx(
+        0.0,
+        abs=1e-12,
+    )
+
+    assert comparison["p_value"] == pytest.approx(
+        expected_p_value,
+        abs=1e-8,
+    )
+
+    assert comparison["holm_adjusted_p_value"] == pytest.approx(
+        expected_p_value,
+        abs=1e-8,
+    )
+
+
+
+
 def test_wilcoxon_identical_algorithms_return_p_value_one():
     prepared = make_prepared_for_pairwise_tests(
         rank_matrix=[
@@ -865,6 +929,65 @@ def test_nemenyi_returns_average_ranks_and_critical_difference():
         "algorithm_B",
         "algorithm_C",
     ]
+
+
+
+
+def test_nemenyi_matches_numeric_reference_values():
+    prepared = make_prepared_for_pairwise_tests()
+
+    result = StatisticalAnalyzer.nemenyi(
+        prepared,
+        alpha=0.05,
+    )
+
+    assert result["standard_error"] == pytest.approx(
+        0.6324555320336759,
+        abs=1e-7,
+    )
+
+    assert result["q_critical"] == pytest.approx(
+        2.343700586378409,
+        abs=1e-7,
+    )
+
+    assert result["critical_difference"] == pytest.approx(
+        1.4822864012855947,
+        abs=1e-7,
+    )
+
+    comparison_ab = result["comparisons"][
+        "algorithm_A__vs__algorithm_B"
+    ]
+
+    assert comparison_ab["q_statistic"] == pytest.approx(
+        1.5811388300841895,
+        abs=1e-7,
+    )
+
+    assert comparison_ab["p_value"] == pytest.approx(
+        0.2537844874823234,
+        abs=1e-7,
+    )
+
+    assert comparison_ab["significant"] is False
+
+    comparison_ac = result["comparisons"][
+        "algorithm_A__vs__algorithm_C"
+    ]
+
+    assert comparison_ac["q_statistic"] == pytest.approx(
+        3.162277660168379,
+        abs=1e-7,
+    )
+
+    assert comparison_ac["p_value"] == pytest.approx(
+        0.004463515591762057,
+        abs=1e-7,
+    )
+
+    assert comparison_ac["significant"] is True
+
 
 
 def test_nemenyi_can_require_significant_friedman():
