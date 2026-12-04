@@ -847,6 +847,33 @@ class ExcelExporter:
 
         workbook = Workbook()
         workbook.remove(workbook.active)
+        # Publication-ready tables derived from the audited campaign outputs.
+        publication_headers, publication_rows, publication_bold = (
+            cls._publication_descriptive_data(aggregation)
+        )
+        cls._write_sheet(
+            workbook, "Publication Descriptive",
+            publication_headers, publication_rows, bold_cells=publication_bold,
+        )
+        cls._write_sheet(
+            workbook, "Pairwise Wilcoxon",
+            ["Problem", "Comparison", "Paired N", "p-value", "Holm p-value",
+             "H", "Winner (+ reference / - comparator / = NS)", "Status / Reason"],
+            cls._pairwise_wilcoxon_rows(campaign),
+        )
+        cls._write_sheet(
+            workbook, "Friedman Ranks",
+            ["Algorithm", "Friedman Average Rank", "Friedman Rank"],
+            cls._average_rank_rows(mean_statistics, mean_comparison),
+        )
+        cls._write_sheet(
+            workbook, "Performance Summary",
+            ["Problem", "Algorithm", "Min", "Mean", "Max", "Std",
+             "Total FE", "Successful Trials"],
+            cls._performance_summary_rows(campaign, aggregation),
+            bold_cells=cls._performance_best_cells(aggregation),
+        )
+
         cls._write_sheet(
             workbook, "Campaign Summary", ["Metric", "Value"], summary_rows
         )
@@ -908,33 +935,6 @@ class ExcelExporter:
                 cls._write_sheet(
                     workbook, (label + " " + name)[:31], headers, rows
                 )
-
-        # Publication-ready tables derived from the audited campaign outputs.
-        publication_headers, publication_rows, publication_bold = (
-            cls._publication_descriptive_data(aggregation)
-        )
-        cls._write_sheet(
-            workbook, "Publication Descriptive",
-            publication_headers, publication_rows, bold_cells=publication_bold,
-        )
-        cls._write_sheet(
-            workbook, "Pairwise Wilcoxon",
-            ["Problem", "Comparison", "Paired N", "p-value", "Holm p-value",
-             "H", "Winner (+ reference / - comparator / = NS)", "Status / Reason"],
-            cls._pairwise_wilcoxon_rows(campaign),
-        )
-        cls._write_sheet(
-            workbook, "Friedman Ranks",
-            ["Algorithm", "Friedman Average Rank", "Friedman Rank"],
-            cls._average_rank_rows(mean_statistics, mean_comparison),
-        )
-        cls._write_sheet(
-            workbook, "Performance Summary",
-            ["Problem", "Algorithm", "Min", "Mean", "Max", "Std",
-             "Total FE", "Successful Trials"],
-            cls._performance_summary_rows(campaign, aggregation),
-            bold_cells=cls._performance_best_cells(aggregation),
-        )
 
         if convergence is not None:
             summary_rows, trial_rows = cls._convergence_data(convergence)
