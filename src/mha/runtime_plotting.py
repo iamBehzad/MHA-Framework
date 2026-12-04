@@ -424,3 +424,268 @@ class RuntimeComparisonPlotter:
                 "problem, experiment protocol, and execution mode."
             ),
         }
+
+
+    @classmethod
+    def _save_figure(
+        cls, figure: Figure, destination: Path, stem: str,
+        formats: tuple[str, ...], dpi: int, files: list[dict[str, Any]],
+        chart_type: str, metadata: dict[str, Any],
+    ) -> None:
+        for output_format in formats:
+            path = destination / f"{stem}.{output_format}"
+            figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+            files.append({
+                "type": chart_type, "format": output_format,
+                "path": str(path), **metadata,
+            })
+
+    @classmethod
+    def _bar_chart(
+        cls, *, title: str, labels: list[str], values: list[float],
+        lower: list[float], upper: list[float], colors: list[str],
+        ylabel: str = "Trial runtime (seconds)",
+    ) -> Figure:
+        figure = Figure(figsize=(max(8.0, len(labels) * 1.15), 5.2),
+                        constrained_layout=True)
+        axis = figure.subplots()
+        positions = np.arange(len(labels), dtype=float)
+        bars = axis.bar(
+            positions, values, color=colors, width=0.62,
+            edgecolor="white", linewidth=0.7,
+            yerr=np.asarray([lower, upper]), capsize=4,
+            error_kw={"elinewidth": 1.2, "capthick": 1.2},
+        )
+        axis.set_xticks(positions, labels=labels)
+        axis.set_ylabel(ylabel)
+        axis.set_title(title)
+        axis.grid(axis="y", alpha=0.25, linestyle="--")
+        axis.set_axisbelow(True)
+        axis.tick_params(axis="x", labelrotation=12)
+        top = max((v + e for v, e in zip(values, upper)), default=0.0)
+        axis.set_ylim(0.0, top * 1.25 if top > 0 else 1.0)
+        for bar, value in zip(bars, values):
+            axis.annotate(
+                f"{value:.3g}",
+                (bar.get_x() + bar.get_width() / 2, bar.get_height()),
+                xytext=(0, 5), textcoords="offset points",
+                ha="center", va="bottom", fontsize=8,
+            )
+        return figure
+
+    @classmethod
+    def plot_suite(
+        cls, runtime_data: dict[str, Any], output_dir: str | Path, *,
+        formats: Iterable[str] = ("svg", "png"), dpi: int = 300,
+    ) -> dict[str, Any]:
+        """Create per-problem, pooled-benchmark, grouped, and per-algorithm charts."""
+        if not isinstance(runtime_data, dict):
+            raise TypeError("runtime_data must be a dictionary.")
+        campaign_id = runtime_data.get("campaign_id")
+        if not isinstance(campaign_id, str) or not campaign_id.strip():
+            raise ValueError("runtime_data.campaign_id must be a non-empty string.")
+        if isinstance(formats, str):
+            raise TypeError("formats must be an iterable of format names.")
+        output_formats = tuple(formats)
+        if not output_formats or any(
+            not isinstance(item, str) or item.lower() not in cls.SUPPORTED_FORMATS
+            for item in output_formats
+        ):
+            raise ValueError("formats must contain only 'svg' and/or 'png'.")
+        output_formats = tuple(item.lower() for item in output_formats)
+        if len(set(output_formats)) != len(output_formats):
+            raise ValueError("formats must not contain duplicates.")
+        if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi < 1:
+            raise ValueError("dpi must be a positive integer.")
+
+        panels, skipped, names = cls._prepare_panels(runtime_data)
+        destination = Path(output_dir)
+        destination.mkdir(parents=True, exist_ok=True)
+        safe = cls._safe_campaign_name(campaign_id)
+        algorithm_ids = sorted(names, key=lambda x: (names[x].casefold(), x))
+        colors = {
+            algorithm_id: cls.PALETTE[index % len(cls.PALETTE)]
+            for index, algorithm_id in enumerate(algorithm_ids)
+        }
+        files: list[dict[str, Any]] = []
+        panel_summaries: list[dict[str, Any]] = []
+        aggregate_summaries: list[dict[str, Any]] = []
+        algorithm_chart_count = 0
+
+        # One standalone chart per eligible benchmark/protocol/mode panel.
+        for panel in panels:
+            summaries = []
+            ids = [a for a in algorithm_ids if a in panel["groups"]]
+            for aid in ids:
+                vals = np.asarray(panel["groups"][aid], dtype=float)
+                q1, med, q3 = np.percentile(vals, [25, 50, 75], method="linear")
+                summaries.append({
+                    "algorithm_id": aid, "algorithm_name": names[aid],
+                    "problem_id": panel["problem_id"],
+                    "problem_name": panel["problem"].get("name", panel["problem_id"]),
+                    "protocol_id": panel["protocol_id"],
+                    "execution_mode": panel["execution_mode"],
+                    "trial_count": int(vals.size), "minimum": float(vals.min()),
+                    "q1": float(q1), "median": float(med), "q3": float(q3),
+                    "maximum": float(vals.max()), "mean": float(vals.mean()),
+                    "iqr": float(q3 - q1),
+                })
+            panel_summaries.extend(summaries)
+            problem_name = str(panel["problem"].get("name", panel["problem_id"]))
+            fig = cls._bar_chart(
+                title=f"{problem_name} — Runtime by Algorithm\n"
+                      f"Median and IQR · {panel['execution_mode']}",
+                labels=[f"{names[a]} (n={len(panel['groups'][a])})" for a in ids],
+                values=[s["median"] for s in summaries],
+                lower=[s["median"] - s["q1"] for s in summaries],
+                upper=[s["q3"] - s["median"] for s in summaries],
+                colors=[colors[a] for a in ids],
+            )
+            stem = f"runtime_by_benchmark_{safe}_{hashlib.sha256(panel['problem_id'].encode()).hexdigest()[:8]}"
+            try:
+                cls._save_figure(fig, destination / "by_benchmark", stem,
+                                 output_formats, dpi, files, "by_benchmark",
+                                 {"problem_id": panel["problem_id"],
+                                  "protocol_id": panel["protocol_id"],
+                                  "execution_mode": panel["execution_mode"]})
+            finally:
+                fig.clear()
+
+        # Keep distinct protocols and execution modes in separate aggregates.
+        strata: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for panel in panels:
+            strata.setdefault((panel["protocol_id"], panel["execution_mode"]), []).append(panel)
+
+        for (protocol_id, mode), stratum in strata.items():
+            # Grouped bars: benchmarks on x-axis, algorithms adjacent per benchmark.
+            stratum_problems = sorted(
+                stratum, key=lambda p: str(p["problem"].get("name", p["problem_id"])).casefold()
+            )
+            present_ids = [a for a in algorithm_ids if any(a in p["groups"] for p in stratum_problems)]
+            fig = Figure(figsize=(max(9.0, len(stratum_problems) * 2.4), 5.6),
+                         constrained_layout=True)
+            axis = fig.subplots()
+            x = np.arange(len(stratum_problems), dtype=float)
+            width = 0.8 / max(1, len(present_ids))
+            for ai, aid in enumerate(present_ids):
+                positions = x - 0.4 + width * (ai + 0.5)
+                vals, lows, highs = [], [], []
+                for panel in stratum_problems:
+                    if aid in panel["groups"]:
+                        arr = np.asarray(panel["groups"][aid], dtype=float)
+                        q1, med, q3 = np.percentile(arr, [25, 50, 75], method="linear")
+                        vals.append(float(med)); lows.append(float(med-q1)); highs.append(float(q3-med))
+                    else:
+                        vals.append(0.0); lows.append(0.0); highs.append(0.0)
+                axis.bar(positions, vals, width=width, color=colors[aid],
+                         label=names[aid], yerr=np.asarray([lows, highs]),
+                         capsize=3, edgecolor="white", linewidth=0.5)
+            axis.set_xticks(x, labels=[
+                str(p["problem"].get("name", p["problem_id"])) for p in stratum_problems
+            ])
+            axis.set_ylabel("Median Trial runtime (seconds)")
+            axis.set_title(f"Runtime by Benchmark and Algorithm\nMedian and IQR · {mode}")
+            axis.grid(axis="y", alpha=0.25, linestyle="--"); axis.set_axisbelow(True)
+            axis.legend(title="Algorithm", frameon=False)
+            try:
+                cls._save_figure(fig, destination / "all_algorithms_by_benchmark",
+                                 f"runtime_grouped_benchmarks_{safe}_{hashlib.sha256((protocol_id+mode).encode()).hexdigest()[:8]}",
+                                 output_formats, dpi, files, "grouped_benchmarks",
+                                 {"protocol_id": protocol_id, "execution_mode": mode})
+            finally:
+                fig.clear()
+
+            # Overall mean: equal weight per benchmark, restricted to common complete set.
+            if stratum_problems:
+                common = set.intersection(*(set(p["groups"]) for p in stratum_problems))
+            else:
+                common = set()
+            common_ids = [a for a in algorithm_ids if a in common]
+            if len(common_ids) >= 2 and len(stratum_problems) >= 1:
+                mean_values, std_values = [], []
+                for aid in common_ids:
+                    per_problem_means = [
+                        float(np.mean(p["groups"][aid])) for p in stratum_problems
+                    ]
+                    mean_values.append(float(np.mean(per_problem_means)))
+                    std_values.append(float(np.std(per_problem_means, ddof=1))
+                                      if len(per_problem_means) > 1 else 0.0)
+                    aggregate_summaries.append({
+                        "algorithm_id": aid, "algorithm_name": names[aid],
+                        "protocol_id": protocol_id, "execution_mode": mode,
+                        "benchmark_count": len(stratum_problems),
+                        "benchmark_ids": [p["problem_id"] for p in stratum_problems],
+                        "equal_weight_mean_runtime_seconds": mean_values[-1],
+                        "between_benchmark_std_seconds": std_values[-1],
+                    })
+                fig = cls._bar_chart(
+                    title=f"Mean Runtime Across Benchmarks\n"
+                          f"Equal-weight mean of benchmark means · {mode}",
+                    labels=[names[a] for a in common_ids],
+                    values=mean_values, lower=std_values, upper=std_values,
+                    colors=[colors[a] for a in common_ids],
+                    ylabel="Mean runtime (seconds)",
+                )
+                try:
+                    cls._save_figure(fig, destination / "overall_mean",
+                                     f"runtime_overall_mean_{safe}_{hashlib.sha256((protocol_id+mode).encode()).hexdigest()[:8]}",
+                                     output_formats, dpi, files, "overall_mean",
+                                     {"protocol_id": protocol_id, "execution_mode": mode,
+                                      "benchmark_count": len(stratum_problems),
+                                      "aggregation": "equal_weight_mean_of_problem_means"})
+                finally:
+                    fig.clear()
+
+            # One standalone benchmark profile per algorithm.
+            for aid in present_ids:
+                available = [p for p in stratum_problems if aid in p["groups"]]
+                if not available:
+                    continue
+                medians, lows, highs, labels = [], [], [], []
+                for panel in available:
+                    arr = np.asarray(panel["groups"][aid], dtype=float)
+                    q1, med, q3 = np.percentile(arr, [25, 50, 75], method="linear")
+                    medians.append(float(med)); lows.append(float(med-q1)); highs.append(float(q3-med))
+                    labels.append(str(panel["problem"].get("name", panel["problem_id"])))
+                fig = cls._bar_chart(
+                    title=f"{names[aid]} — Runtime Across Benchmarks\nMedian and IQR · {mode}",
+                    labels=labels, values=medians, lower=lows, upper=highs,
+                    colors=[colors[aid]] * len(labels),
+                )
+                try:
+                    cls._save_figure(fig, destination / "by_algorithm",
+                                     f"runtime_by_algorithm_{safe}_{hashlib.sha256(aid.encode()).hexdigest()[:8]}_{hashlib.sha256((protocol_id+mode).encode()).hexdigest()[:6]}",
+                                     output_formats, dpi, files, "by_algorithm",
+                                     {"algorithm_id": aid, "protocol_id": protocol_id,
+                                      "execution_mode": mode, "benchmark_count": len(available)})
+                    algorithm_chart_count += 1
+                finally:
+                    fig.clear()
+
+        counts = {kind: sum(item["type"] == kind for item in files) // len(output_formats)
+                  for kind in {item["type"] for item in files}}
+        return {
+            "campaign_id": campaign_id, "files": files,
+            "panel_summaries": panel_summaries,
+            "aggregate_summaries": aggregate_summaries,
+            "skipped_panels": skipped,
+            "summary": {
+                "algorithm_count": len(algorithm_ids),
+                "problem_count": len({p["problem_id"] for p in panels}),
+                "panel_count": len(panels),
+                "by_benchmark_chart_count": counts.get("by_benchmark", 0),
+                "grouped_benchmark_chart_count": counts.get("grouped_benchmarks", 0),
+                "overall_mean_chart_count": counts.get("overall_mean", 0),
+                "by_algorithm_chart_count": algorithm_chart_count,
+                "chart_count": sum(counts.values()),
+                "included_trial_count": sum(x["trial_count"] for x in panel_summaries),
+                "skipped_panel_count": len(skipped), "file_count": len(files),
+            },
+            "interpretation": (
+                "Standalone per-benchmark charts show median and IQR. Grouped benchmark "
+                "charts show median and IQR. Overall means are equal-weight averages "
+                "of per-benchmark arithmetic means over the common complete benchmark "
+                "set; error bars show between-benchmark standard deviation. Protocols "
+                "and execution modes are never pooled."
+            ),
+        }
