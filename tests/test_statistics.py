@@ -714,6 +714,10 @@ def test_wilcoxon_returns_pairwise_comparisons_and_holm():
     assert result["comparison_count"] == 3
     assert result["holm"]["method"] == "holm"
     assert result["method"] == "approx"
+    assert result["inference_screening"]["status"] == "below_screening_floor"
+    assert result["inference_screening"]["problem_count"] == 5
+    assert result["inference_screening"]["minimum_problem_count"] == 7
+    assert result["inference_screening"]["is_formal_power_guarantee"] is False
 
     comparison = result["comparisons"][
         "algorithm_A__vs__algorithm_B"
