@@ -758,6 +758,7 @@ def test_analysis_run_can_generate_optional_diagnostic_plots(tmp_path, monkeypat
     assert captured["formats"] == ("svg", "png")
     assert captured["dpi"] == 300
     assert result["manifest"]["configuration"]["include_diagnostic_plots"] is True
+    assert "diagnostic_plots" in result["manifest"]["configuration"]["analyses"]
     assert result["manifest"]["artifacts"]["diagnostic_plot_data"] == (
         "diagnostic_plotting.json"
     )
