@@ -269,6 +269,7 @@ class ConvergencePlotter:
             figure = Figure(figsize=(9.0, 5.6), constrained_layout=True)
             axis = figure.subplots()
 
+            group_band_warnings: list[dict[str, Any]] = []
             try:
                 for record, x_values, means, deviations in series_by_algorithm:
                     name = record["algorithm"]["name"]
@@ -283,7 +284,7 @@ class ConvergencePlotter:
                         lower = [mean - std for mean, std in zip(means, deviations)]
                         upper = [mean + std for mean, std in zip(means, deviations)]
                         if y_scale == "log" and any(value <= 0 for value in lower):
-                            plot_warnings.append({
+                            warning = {
                                 "type": "standard_deviation_band_omitted",
                                 "problem": group["problem"]["name"],
                                 "algorithm": name,
@@ -291,7 +292,9 @@ class ConvergencePlotter:
                                     "Mean minus standard deviation contains non-positive "
                                     "values and cannot be represented on a logarithmic axis."
                                 ),
-                            })
+                            }
+                            plot_warnings.append(warning)
+                            group_band_warnings.append(warning)
                         else:
                             axis.fill_between(
                                 x_values,
@@ -307,7 +310,16 @@ class ConvergencePlotter:
 
                 problem_name = group["problem"]["name"]
                 direction_label = "minimize" if group["minmax"] == "min" else "maximize"
-                axis.set_title(f"Convergence Comparison — {problem_name}")
+                title = f"Convergence Comparison — {problem_name}"
+                if group_band_warnings:
+                    omitted_algorithms = ", ".join(
+                        warning["algorithm"] for warning in group_band_warnings
+                    )
+                    title += (
+                        "\\nStandard-deviation band omitted for "
+                        f"{omitted_algorithms}: mean − std ≤ 0"
+                    )
+                axis.set_title(title)
                 axis.set_xlabel("Function Evaluations (FE)")
                 scale_label = "log scale" if y_scale == "log" else "linear scale"
                 axis.set_ylabel(f"Best-so-far fitness ({direction_label}, {scale_label})")
