@@ -17,7 +17,7 @@ from mha.comparison import ComparisonBuilder
 from mha.plotting import ConvergencePlotter
 from mha.reporting import ConvergenceAnalyzer
 from mha.statistics import StatisticalAnalyzer
-from mha.statistical_plotting import AverageRankPlotter, CriticalDifferencePlotter
+from mha.statistical_plotting import (\n    AverageRankPlotter,\n    CriticalDifferencePlotter,\n    RankComparisonPlotter,\n)
 
 
 class AnalysisRunRunner:
@@ -137,7 +137,7 @@ class AnalysisRunRunner:
             "status": "running",
             "configuration": {
                 "analyses": (
-                    ["convergence", "average_rank", "critical_difference"]
+                    ["convergence", "average_rank", "rank_comparison", "critical_difference"]
                     if include_average_rank else ["convergence"]
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
@@ -268,6 +268,31 @@ class AnalysisRunRunner:
                     manifest["summary"]["average_rank"] = {
                         **average_rank["summary"],
                         "statistic": statistic,
+                        "status": "available",
+                    }
+
+                    rank_comparison = RankComparisonPlotter.plot(
+                        prepared,
+                        run_dir / "plots",
+                        formats=output_formats,
+                        dpi=dpi,
+                    )
+                    rank_comparison_path = run_dir / "rank_comparison.json"
+                    self._write_json(rank_comparison_path, rank_comparison)
+                    manifest["artifacts"].update({
+                        "rank_comparison_data": self._relative(
+                            rank_comparison_path, run_dir
+                        ),
+                        "rank_comparison_plots": [
+                            {
+                                **item,
+                                "path": self._relative(item["path"], run_dir),
+                            }
+                            for item in rank_comparison["files"]
+                        ],
+                    })
+                    manifest["summary"]["rank_comparison"] = {
+                        **rank_comparison["summary"],
                         "status": "available",
                     }
 
