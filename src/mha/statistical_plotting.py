@@ -1669,7 +1669,7 @@ class PairwiseStatisticalComparisonPlotter:
                             "adjusted_p_value": pair["holm_adjusted_p_value"],
                             "significant": pair["significant_holm"],
                             "text": (
-                                f"p_adj = {pair['holm_adjusted_p_value']:.3f}\\n"
+                                f"p_adj = {pair['holm_adjusted_p_value']:.3f}\n"
                                 f"{'*' if pair['significant_holm'] else 'ns'}"
                             ),
                         })
@@ -1691,7 +1691,7 @@ class PairwiseStatisticalComparisonPlotter:
                             "wins": wins,
                             "ties": ties,
                             "losses": losses,
-                            "text": f"W–T–L\\n{wins}–{ties}–{losses}",
+                            "text": f"W–T–L\n{wins}–{ties}–{losses}",
                         })
             matrix.append(row_cells)
 
@@ -1731,7 +1731,7 @@ class PairwiseStatisticalComparisonPlotter:
                 axis.text(
                     column_index, row_index, cell["text"],
                     ha="center", va="center", fontsize=9.5,
-                    color=text_color, fontweight="medium",
+                    color=text_color, fontweight="normal",
                 )
 
         axis.set_xticks(
@@ -1745,7 +1745,7 @@ class PairwiseStatisticalComparisonPlotter:
         axis.xaxis.tick_top()
         axis.tick_params(axis="both", length=0, pad=10, labelsize=9)
         axis.set_title(
-            "Pairwise Statistical Comparison\\n"
+            "Pairwise Statistical Comparison\n"
             f"Wilcoxon signed-rank · Holm correction · {len(problem_ids)} complete problems",
             fontsize=13,
             pad=28,
@@ -1753,7 +1753,7 @@ class PairwiseStatisticalComparisonPlotter:
         figure.text(
             0.5, 0.025,
             f"Upper triangle: Holm-adjusted p-value (* significant at α = {alpha:.2f}; ns = not significant)  "
-            "·  Lower triangle: row algorithm W–T–L against column algorithm\\n"
+            "·  Lower triangle: row algorithm W–T–L against column algorithm\n"
             "Wilcoxon observations are per-problem ranks; W–T–L is descriptive and is not a significance test.",
             ha="center", va="bottom", fontsize=8.5, color="#555555",
         )
