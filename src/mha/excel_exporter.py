@@ -536,8 +536,10 @@ class ExcelExporter:
                     or right_seeds != expected_seeds.get((problem, other), set())
                 ):
                     status, reason = "not_available", "one or more expected trials are missing or unsuccessful"
-                elif expected_seeds.get((problem, reference), set())
-                    != expected_seeds.get((problem, other), set()):
+                elif (
+                    expected_seeds.get((problem, reference), set())
+                    != expected_seeds.get((problem, other), set())
+                ):
                     status, reason = "not_available", "configured seed sets do not match"
                 elif len(common) < 2:
                     status, reason = "not_available", "fewer than two paired successful trials"
