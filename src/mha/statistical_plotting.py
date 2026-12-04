@@ -1537,6 +1537,11 @@ class PairwiseStatisticalComparisonPlotter:
                 else "Wilcoxon pairwise results are missing."
             )
             raise ValueError(reason)
+        if wilcoxon.get("test") != "wilcoxon_signed_rank":
+            raise ValueError("Pairwise inference must use the Wilcoxon signed-rank test.")
+        holm = wilcoxon.get("holm")
+        if not isinstance(holm, dict) or holm.get("method") != "holm":
+            raise ValueError("Wilcoxon results must include Holm correction metadata.")
         if not isinstance(win_tie_loss, dict) or win_tie_loss.get("status") != "available":
             raise ValueError("Available pairwise win/tie/loss results are required.")
         if wilcoxon.get("comparison_count") != len(algorithm_ids) * (len(algorithm_ids) - 1) // 2:
@@ -1578,11 +1583,19 @@ class PairwiseStatisticalComparisonPlotter:
             if (
                 algorithm_a not in algorithm_ids or algorithm_b not in algorithm_ids
                 or algorithm_a == algorithm_b
+                or pair_id != f"{algorithm_a}__vs__{algorithm_b}"
                 or w_item.get("algorithm_a") != algorithm_a
                 or w_item.get("algorithm_b") != algorithm_b
             ):
                 raise ValueError(f"Algorithm provenance mismatch for {pair_id!r}.")
 
+            raw_p = p_item.get("p_value")
+            if (
+                isinstance(raw_p, bool) or not isinstance(raw_p, Real)
+                or not math.isfinite(float(raw_p))
+                or not 0.0 <= float(raw_p) <= 1.0
+            ):
+                raise ValueError(f"Invalid raw p-value for {pair_id!r}.")
             adjusted_p = p_item.get("holm_adjusted_p_value")
             if (
                 isinstance(adjusted_p, bool) or not isinstance(adjusted_p, Real)
@@ -1608,7 +1621,7 @@ class PairwiseStatisticalComparisonPlotter:
             normalized[pair_id] = {
                 "algorithm_a": algorithm_a,
                 "algorithm_b": algorithm_b,
-                "raw_p_value": float(p_item.get("p_value")),
+                "raw_p_value": float(raw_p),
                 "holm_adjusted_p_value": float(adjusted_p),
                 "significant_holm": significant,
                 "algorithm_a_wins": counts[0],
