@@ -93,6 +93,7 @@ class AnalysisRunRunner:
         formats: Iterable[str] = ("svg", "png"),
         show_std: bool = True,
         dpi: int = 300,
+        y_scale: str = "linear",
     ) -> dict[str, Any]:
         """Analyze a Campaign, render convergence charts, and persist a manifest."""
         if not isinstance(campaign_id, str) or not campaign_id.strip():
@@ -129,6 +130,7 @@ class AnalysisRunRunner:
                 "plot_formats": list(output_formats),
                 "show_standard_deviation": show_std,
                 "plot_dpi": dpi,
+                "y_scale": y_scale,
             },
             "artifacts": {},
             "summary": {},
@@ -151,6 +153,7 @@ class AnalysisRunRunner:
                 formats=output_formats,
                 show_std=show_std,
                 dpi=dpi,
+                y_scale=y_scale,
             )
 
             manifest["artifacts"] = {
@@ -175,6 +178,8 @@ class AnalysisRunRunner:
                     "count": len(convergence["exclusions"]),
                     "message": "Some Trial records were excluded from convergence analysis.",
                 })
+            if plotting.get("warnings"):
+                manifest["warnings"].extend(plotting["warnings"])
             if plotting.get("skipped_groups"):
                 manifest["warnings"].append({
                     "type": "plot_groups_skipped",
