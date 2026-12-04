@@ -285,6 +285,12 @@ def test_export_writes_concise_sheets_and_highlights_best_results(tmp_path):
     assert styled["Mean Comparison"]["C2"].font.bold is True
     assert styled["Descriptive Stats"]["D2"].font.bold is True
     assert styled["Descriptive Stats"]["F2"].font.bold is True
+    assert styled["Performance Summary"]["C2"].font.bold is True
+    assert styled["Performance Summary"]["D2"].font.bold is True
+    assert styled["Performance Summary"]["E2"].font.bold is True
+    assert styled["Performance Summary"]["C3"].font.bold is False
+    assert styled["Performance Summary"]["D3"].font.bold is False
+    assert styled["Performance Summary"]["E3"].font.bold is False
 
 
 def test_export_explains_unavailable_nemenyi(tmp_path):
