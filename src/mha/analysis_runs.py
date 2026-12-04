@@ -200,9 +200,29 @@ class AnalysisRunRunner:
 
                 comparison_summary = comparison.get("summary", {})
                 algorithm_count = comparison_summary.get("algorithm_count", 0)
+                problem_count = comparison_summary.get("problem_count", 0)
                 complete_problem_count = comparison_summary.get(
                     "complete_problem_count", 0
                 )
+                incomplete_problem_count = comparison_summary.get(
+                    "incomplete_problem_count", 0
+                )
+                manifest["summary"]["comparison"] = {
+                    "algorithm_count": algorithm_count,
+                    "problem_count": problem_count,
+                    "complete_problem_count": complete_problem_count,
+                    "incomplete_problem_count": incomplete_problem_count,
+                }
+                if incomplete_problem_count:
+                    manifest["warnings"].append({
+                        "type": "incomplete_comparison_blocks",
+                        "count": incomplete_problem_count,
+                        "message": (
+                            "Incomplete problem blocks were excluded from "
+                            "average-rank calculation; see comparison.json "
+                            "for per-problem eligibility reasons."
+                        ),
+                    })
                 if algorithm_count < 2 or complete_problem_count < 1:
                     manifest["warnings"].append({
                         "type": "average_rank_not_available",
