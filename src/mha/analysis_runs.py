@@ -12,8 +12,12 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from mha.analysis import AnalysisEngine
+from mha.aggregation import ResultAggregator
+from mha.comparison import ComparisonBuilder
 from mha.plotting import ConvergencePlotter
 from mha.reporting import ConvergenceAnalyzer
+from mha.statistics import StatisticalAnalyzer
+from mha.statistical_plotting import AverageRankPlotter
 
 
 class AnalysisRunRunner:
@@ -94,10 +98,16 @@ class AnalysisRunRunner:
         show_std: bool = True,
         dpi: int = 300,
         y_scale: str = "linear",
+        include_average_rank: bool = True,
+        statistic: str = "mean_fitness",
     ) -> dict[str, Any]:
-        """Analyze a Campaign, render convergence charts, and persist a manifest."""
+        """Analyze a Campaign, render plots, and persist a manifest."""
         if not isinstance(campaign_id, str) or not campaign_id.strip():
             raise ValueError("campaign_id must be a non-empty string.")
+        if not isinstance(include_average_rank, bool):
+            raise TypeError("include_average_rank must be a boolean.")
+        if statistic not in ("mean_fitness", "median_fitness"):
+            raise ValueError("statistic must be 'mean_fitness' or 'median_fitness'.")
         if isinstance(formats, str):
             raise TypeError("formats must be an iterable of format names.")
         try:
@@ -126,7 +136,11 @@ class AnalysisRunRunner:
             "completed_at": None,
             "status": "running",
             "configuration": {
-                "analyses": ["convergence"],
+                "analyses": (
+                    ["convergence", "average_rank"]
+                    if include_average_rank else ["convergence"]
+                ),
+                "comparison_statistic": statistic if include_average_rank else None,
                 "plot_formats": list(output_formats),
                 "show_standard_deviation": show_std,
                 "plot_dpi": dpi,
@@ -171,6 +185,71 @@ class AnalysisRunRunner:
                 "convergence": convergence.get("summary", {}),
                 "plotting": plotting.get("summary", {}),
             }
+
+            if include_average_rank:
+                aggregation = ResultAggregator.aggregate_campaign(campaign)
+                comparison = ComparisonBuilder.build(
+                    aggregation,
+                    statistic=statistic,
+                )
+                comparison_path = run_dir / "comparison.json"
+                self._write_json(comparison_path, comparison)
+                manifest["artifacts"]["comparison_data"] = self._relative(
+                    comparison_path, run_dir
+                )
+
+                comparison_summary = comparison.get("summary", {})
+                algorithm_count = comparison_summary.get("algorithm_count", 0)
+                complete_problem_count = comparison_summary.get(
+                    "complete_problem_count", 0
+                )
+                if algorithm_count < 2 or complete_problem_count < 1:
+                    manifest["warnings"].append({
+                        "type": "average_rank_not_available",
+                        "algorithm_count": algorithm_count,
+                        "complete_problem_count": complete_problem_count,
+                        "message": (
+                            "Average-rank plotting requires at least two "
+                            "selected algorithms and one complete problem."
+                        ),
+                    })
+                    manifest["summary"]["average_rank"] = {
+                        "status": "not_available",
+                        "algorithm_count": algorithm_count,
+                        "complete_problem_count": complete_problem_count,
+                    }
+                else:
+                    prepared = StatisticalAnalyzer.prepare(comparison)
+                    prepared_path = run_dir / "statistical_prepared.json"
+                    self._write_json(prepared_path, prepared)
+                    average_rank = AverageRankPlotter.plot(
+                        prepared,
+                        run_dir / "plots",
+                        formats=output_formats,
+                        dpi=dpi,
+                    )
+                    average_rank_path = run_dir / "average_rank.json"
+                    self._write_json(average_rank_path, average_rank)
+                    manifest["artifacts"].update({
+                        "statistical_prepared_data": self._relative(
+                            prepared_path, run_dir
+                        ),
+                        "average_rank_data": self._relative(
+                            average_rank_path, run_dir
+                        ),
+                        "average_rank_plots": [
+                            {
+                                **item,
+                                "path": self._relative(item["path"], run_dir),
+                            }
+                            for item in average_rank["files"]
+                        ],
+                    })
+                    manifest["summary"]["average_rank"] = {
+                        **average_rank["summary"],
+                        "statistic": statistic,
+                        "status": "available",
+                    }
 
             if convergence.get("exclusions"):
                 manifest["warnings"].append({
