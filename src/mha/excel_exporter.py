@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from copy import copy
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from scipy.stats import wilcoxon as scipy_wilcoxon
 
 
 class ExcelExporter:
@@ -405,6 +407,288 @@ class ExcelExporter:
         )
         return sheets
 
+    @staticmethod
+    def _publication_descriptive_data(
+        aggregation: dict,
+    ) -> tuple[list[str], list[list[Any]], set[tuple[int, int]]]:
+        """Build a compact Best/Mean/Std table for direct paper use."""
+        records = aggregation.get("records", [])
+        algorithm_names = sorted({
+            str((record.get("algorithm") or {}).get("name"))
+            for record in records
+            if (record.get("algorithm") or {}).get("name")
+        })
+        grouped: dict[str, list[dict]] = {}
+        for record in records:
+            problem = record.get("problem") or {}
+            name = problem.get("name")
+            if name:
+                grouped.setdefault(str(name), []).append(record)
+
+        headers = ["Problem", "Statistic", *algorithm_names]
+        rows: list[list[Any]] = []
+        bold: set[tuple[int, int]] = set()
+        for problem_name in sorted(grouped):
+            group = grouped[problem_name]
+            direction = str(
+                (group[0].get("problem") or {}).get("minmax") or "min"
+            ).lower()
+            by_algorithm = {
+                str((item.get("algorithm") or {}).get("name")): item
+                for item in group
+            }
+            metrics = (
+                ("Best", "minimum_fitness" if direction == "min" else "maximum_fitness"),
+                ("Mean", "mean_fitness"),
+                ("Std", "standard_deviation_fitness"),
+            )
+            for label, field in metrics:
+                row_index = len(rows) + 2
+                values = [by_algorithm.get(name, {}).get(field) for name in algorithm_names]
+                rows.append([problem_name, label, *values])
+                if label in ("Best", "Mean"):
+                    numeric = [
+                        (index + 3, value)
+                        for index, value in enumerate(values)
+                        if isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and math.isfinite(float(value))
+                    ]
+                    if numeric:
+                        best = (
+                            max(value for _, value in numeric)
+                            if direction == "max"
+                            else min(value for _, value in numeric)
+                        )
+                        bold.update(
+                            (row_index, column)
+                            for column, value in numeric
+                            if value == best
+                        )
+        return headers, rows, bold
+
+    @classmethod
+    def _pairwise_wilcoxon_rows(
+        cls, campaign: dict, alpha: float = 0.05
+    ) -> list[list[Any]]:
+        """Paired raw-trial Wilcoxon tests against ARDE, corrected per problem."""
+        experiments = campaign.get("experiments", [])
+        grouped: dict[str, dict[str, dict[int, float]]] = {}
+        directions: dict[str, str] = {}
+        algorithm_names: set[str] = set()
+
+        for experiment in experiments:
+            metadata = experiment.get("metadata") or {}
+            algorithm = (metadata.get("algorithm") or {}).get("name")
+            problem_meta = metadata.get("problem") or {}
+            problem = problem_meta.get("name")
+            if not algorithm or not problem:
+                continue
+            algorithm, problem = str(algorithm), str(problem)
+            algorithm_names.add(algorithm)
+            directions[problem] = str(problem_meta.get("minmax") or "min").lower()
+            bucket = grouped.setdefault(problem, {}).setdefault(algorithm, {})
+            for trial in experiment.get("trials", []):
+                identity = trial.get("identity") or {}
+                execution = trial.get("execution") or {}
+                optimization = trial.get("optimization") or {}
+                seed = identity.get("seed")
+                value = optimization.get("best_fitness")
+                if (
+                    execution.get("status") != "success"
+                    or isinstance(seed, bool)
+                    or not isinstance(seed, int)
+                    or isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(float(value))
+                ):
+                    continue
+                if seed in bucket:
+                    # Duplicate seed makes the pairing ambiguous.
+                    bucket[seed] = float("nan")
+                else:
+                    bucket[seed] = float(value)
+
+        if not algorithm_names:
+            return [["—", "—", 0, None, None, None, "—", "no trial data"]]
+
+        reference = "ARDE" if "ARDE" in algorithm_names else sorted(algorithm_names)[0]
+        rows: list[list[Any]] = []
+        for problem in sorted(grouped):
+            candidates = sorted(name for name in grouped[problem] if name != reference)
+            pending: list[dict[str, Any]] = []
+            for other in candidates:
+                left = grouped[problem].get(reference, {})
+                right = grouped[problem].get(other, {})
+                left_seeds, right_seeds = set(left), set(right)
+                common = sorted(left_seeds & right_seeds)
+                status = "available"
+                reason = ""
+                if reference not in grouped[problem] or other not in grouped[problem]:
+                    status, reason = "not_available", "algorithm trial data missing"
+                elif left_seeds != right_seeds:
+                    status, reason = "not_available", "seed sets do not match"
+                elif len(common) < 2:
+                    status, reason = "not_available", "fewer than two paired successful trials"
+                elif any(
+                    not math.isfinite(left[seed]) or not math.isfinite(right[seed])
+                    for seed in common
+                ):
+                    status, reason = "not_available", "duplicate seed detected"
+
+                statistic = raw_p = None
+                if status == "available":
+                    direction = directions.get(problem, "min")
+                    sign = 1.0 if direction == "min" else -1.0
+                    differences = [
+                        sign * (left[seed] - right[seed]) for seed in common
+                    ]
+                    if all(value == 0 for value in differences):
+                        statistic, raw_p = 0.0, 1.0
+                    else:
+                        try:
+                            result = scipy_wilcoxon(
+                                differences,
+                                alternative="two-sided",
+                                zero_method="wilcox",
+                                method="auto",
+                            )
+                            statistic, raw_p = float(result.statistic), float(result.pvalue)
+                        except (ValueError, RuntimeError) as exc:
+                            status, reason = "not_available", str(exc)
+
+                pending.append({
+                    "problem": problem,
+                    "comparison": f"{reference} vs {other}",
+                    "n": len(common) if status == "available" else 0,
+                    "statistic": statistic,
+                    "p": raw_p,
+                    "status": status,
+                    "reason": reason,
+                    "direction": directions.get(problem, "min"),
+                    "differences": differences if status == "available" else [],
+                })
+
+            # Holm correction is applied within each problem's family of comparisons.
+            available = sorted(
+                (item for item in pending if item["p"] is not None),
+                key=lambda item: item["p"],
+            )
+            running = 0.0
+            count = len(available)
+            adjusted_by_id = {}
+            for index, item in enumerate(available):
+                adjusted = min(1.0, (count - index) * item["p"])
+                running = max(running, adjusted)
+                adjusted_by_id[item["comparison"]] = running
+
+            for item in pending:
+                adjusted = adjusted_by_id.get(item["comparison"])
+                significant = adjusted is not None and adjusted <= alpha
+                winner = "="
+                if significant:
+                    median_diff = sorted(item["differences"])[
+                        len(item["differences"]) // 2
+                    ]
+                    winner = "+" if median_diff < 0 else "-"
+                rows.append([
+                    item["problem"],
+                    item["comparison"],
+                    item["n"],
+                    item["p"],
+                    adjusted,
+                    int(significant) if adjusted is not None else None,
+                    winner if adjusted is not None else "—",
+                    item["status"] + (f": {item['reason']}" if item["reason"] else ""),
+                ])
+        return rows
+
+    @classmethod
+    def _average_rank_rows(
+        cls, statistics: dict | None, comparison: dict | None
+    ) -> list[list[Any]]:
+        cd = (statistics or {}).get("critical_difference_diagram") or {}
+        rank_items = cd.get("average_ranks") or []
+        if not rank_items and comparison:
+            # Fallback: derive average ranks from the same complete comparison matrix.
+            from scipy.stats import rankdata
+
+            algorithms = comparison.get("algorithms") or {}
+            problem_meta = comparison.get("problems") or {}
+            matrix = comparison.get("fitness_matrix") or {}
+            accum = {key: [] for key in algorithms}
+            for problem_id, values in matrix.items():
+                direction = (problem_meta.get(problem_id) or {}).get("minmax", "min")
+                ordered = [
+                    -values[key] if direction == "max" else values[key]
+                    for key in sorted(algorithms)
+                ]
+                ranks = rankdata(ordered, method="average")
+                for key, rank in zip(sorted(algorithms), ranks):
+                    accum[key].append(float(rank))
+            rank_items = [
+                {"algorithm_id": key, "average_rank": sum(values) / len(values)}
+                for key, values in accum.items() if values
+            ]
+        rows = []
+        for item in rank_items:
+            algorithm_id = item.get("algorithm_id")
+            rows.append([
+                cls._short_name(algorithm_id, (comparison or {}).get("algorithms") or {}),
+                item.get("average_rank"),
+                None,
+            ])
+        rows.sort(key=lambda row: (
+            row[1] if isinstance(row[1], (int, float)) else float("inf"),
+            str(row[0]),
+        ))
+        for index, row in enumerate(rows, start=1):
+            row[2] = index
+        return rows or [["—", None, None]]
+
+    @classmethod
+    def _performance_summary_rows(
+        cls, campaign: dict, aggregation: dict
+    ) -> list[list[Any]]:
+        fe_by_group: dict[tuple[str, str], int] = {}
+        for experiment in campaign.get("experiments", []):
+            metadata = experiment.get("metadata") or {}
+            algorithm = (metadata.get("algorithm") or {}).get("name")
+            problem = (metadata.get("problem") or {}).get("name")
+            if not algorithm or not problem:
+                continue
+            total = 0
+            for trial in experiment.get("trials", []):
+                execution = trial.get("execution") or {}
+                budget = trial.get("budget") or {}
+                actual_fe = budget.get("actual_fe")
+                if execution.get("status") == "success" and isinstance(actual_fe, (int, float)):
+                    total += int(actual_fe)
+            key = (str(problem), str(algorithm))
+            fe_by_group[key] = fe_by_group.get(key, 0) + total
+
+        rows = []
+        for record in sorted(
+            aggregation.get("records", []),
+            key=lambda item: (
+                str((item.get("problem") or {}).get("name")),
+                str((item.get("algorithm") or {}).get("name")),
+            ),
+        ):
+            problem = (record.get("problem") or {}).get("name")
+            algorithm = (record.get("algorithm") or {}).get("name")
+            rows.append([
+                problem,
+                algorithm,
+                record.get("minimum_fitness"),
+                record.get("mean_fitness"),
+                record.get("maximum_fitness"),
+                record.get("standard_deviation_fitness"),
+                fe_by_group.get((str(problem), str(algorithm)), 0),
+                record.get("successful_trial_count"),
+            ])
+        return rows
+
     @classmethod
     def _convergence_data(
         cls, convergence: dict
@@ -526,6 +810,32 @@ class ExcelExporter:
                 cls._write_sheet(
                     workbook, (label + " " + name)[:31], headers, rows
                 )
+
+        # Publication-ready tables derived from the audited campaign outputs.
+        publication_headers, publication_rows, publication_bold = (
+            cls._publication_descriptive_data(aggregation)
+        )
+        cls._write_sheet(
+            workbook, "Publication Descriptive",
+            publication_headers, publication_rows, bold_cells=publication_bold,
+        )
+        cls._write_sheet(
+            workbook, "Pairwise Wilcoxon",
+            ["Problem", "Comparison", "Paired N", "p-value", "Holm p-value",
+             "H", "Winner", "Status / Reason"],
+            cls._pairwise_wilcoxon_rows(campaign),
+        )
+        cls._write_sheet(
+            workbook, "Average Ranks",
+            ["Algorithm", "Average Rank", "Rank"],
+            cls._average_rank_rows(mean_statistics, mean_comparison),
+        )
+        cls._write_sheet(
+            workbook, "Performance Summary",
+            ["Problem", "Algorithm", "Min", "Mean", "Max", "Std",
+             "Total FE", "Successful Trials"],
+            cls._performance_summary_rows(campaign, aggregation),
+        )
 
         if convergence is not None:
             summary_rows, trial_rows = cls._convergence_data(convergence)
