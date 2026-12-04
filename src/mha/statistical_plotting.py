@@ -1495,6 +1495,236 @@ class PairwiseStatisticalComparisonPlotter:
     )
 
     @classmethod
+    def _minimum_inferential_blocks(cls, algorithm_count: int, alpha: float) -> int:
+        """Return a theoretical lower bound for a two-sided exact signed-rank test.
+
+        This is only a screening floor (best-case no-tie bound), not a claim
+        that this many benchmark problems are sufficient for adequate power.
+        """
+        pair_count = algorithm_count * (algorithm_count - 1) // 2
+        return math.ceil(math.log2((2.0 * pair_count) / alpha))
+
+    @classmethod
+    def _plot_descriptive(
+        cls,
+        prepared: dict[str, Any],
+        win_tie_loss: dict[str, Any],
+        output_dir: str | Path,
+        *,
+        formats: tuple[str, ...],
+        dpi: int,
+        algorithm_ids: list[str],
+        problem_ids: list[str],
+        ranks: np.ndarray,
+    ) -> dict[str, Any]:
+        """Render a descriptive matrix without inferential p-values."""
+        metadata = prepared.get("algorithms", {})
+        names = {}
+        average_ranks = {}
+        for index, algorithm_id in enumerate(algorithm_ids):
+            item = metadata.get(algorithm_id, {}) if isinstance(metadata, dict) else {}
+            name = item.get("name", algorithm_id) if isinstance(item, dict) else algorithm_id
+            names[algorithm_id] = name if isinstance(name, str) and name.strip() else algorithm_id
+            average_ranks[algorithm_id] = float(ranks[:, index].mean())
+
+        ordered_ids = sorted(
+            algorithm_ids,
+            key=lambda item: (average_ranks[item], names[item].casefold(), item),
+        )
+        wtl_items = win_tie_loss.get("comparisons")
+        if not isinstance(wtl_items, dict):
+            raise ValueError("Descriptive pairwise results must contain comparisons.")
+
+        pair_data = {}
+        for left_index, left_id in enumerate(algorithm_ids):
+            for right_id in algorithm_ids[left_index + 1:]:
+                pair_id = f"{left_id}__vs__{right_id}"
+                item = wtl_items.get(pair_id)
+                if not isinstance(item, dict):
+                    raise ValueError(f"Missing win/tie/loss data for {pair_id!r}.")
+                counts = [item.get(key) for key in (
+                    "algorithm_a_wins", "ties", "algorithm_b_wins"
+                )]
+                if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+                       for value in counts) or sum(counts) != len(problem_ids):
+                    raise ValueError(f"Invalid win/tie/loss counts for {pair_id!r}.")
+                pair_data[pair_id] = {
+                    "algorithm_a": left_id,
+                    "algorithm_b": right_id,
+                    "algorithm_a_wins": counts[0],
+                    "ties": counts[1],
+                    "algorithm_b_wins": counts[2],
+                }
+
+        destination = Path(output_dir)
+        destination.mkdir(parents=True, exist_ok=True)
+        count = len(ordered_ids)
+        figure = Figure(
+            figsize=(max(8.5, 1.75 * count + 3.0), max(6.5, 1.45 * count + 3.7)),
+            constrained_layout=False,
+        )
+        axis = figure.subplots()
+        axis.set_position([0.19, 0.19, 0.72, 0.62])
+        axis.set_xlim(-0.5, count - 0.5)
+        axis.set_ylim(count - 0.5, -0.5)
+        axis.set_aspect("equal")
+        axis.tick_params(axis="both", length=0)
+        for spine in axis.spines.values():
+            spine.set_visible(False)
+
+        from matplotlib import colormaps
+        from matplotlib.patches import Rectangle
+
+        cmap = colormaps["RdYlGn"]
+        index_by_id = {algorithm_id: algorithm_ids.index(algorithm_id)
+                       for algorithm_id in algorithm_ids}
+        matrix = []
+        for row_index, row_id in enumerate(ordered_ids):
+            row_cells = []
+            for column_index, column_id in enumerate(ordered_ids):
+                if row_id == column_id:
+                    cell = {
+                        "row_algorithm_id": row_id,
+                        "column_algorithm_id": column_id,
+                        "kind": "diagonal",
+                        "text": "—",
+                    }
+                    facecolor = "#E9ECEF"
+                    text_color = "#495057"
+                else:
+                    first_id, second_id = (
+                        (row_id, column_id)
+                        if index_by_id[row_id] < index_by_id[column_id]
+                        else (column_id, row_id)
+                    )
+                    pair_id = f"{first_id}__vs__{second_id}"
+                    pair = pair_data[pair_id]
+                    if row_id == pair["algorithm_a"]:
+                        wins, ties, losses = (
+                            pair["algorithm_a_wins"], pair["ties"],
+                            pair["algorithm_b_wins"],
+                        )
+                    else:
+                        wins, ties, losses = (
+                            pair["algorithm_b_wins"], pair["ties"],
+                            pair["algorithm_a_wins"],
+                        )
+                    score = (wins - losses) / max(1, len(problem_ids))
+                    facecolor = cmap(0.5 + 0.5 * score)
+                    text_color = "#202124"
+                    if row_index < column_index:
+                        row_values = ranks[:, index_by_id[row_id]]
+                        column_values = ranks[:, index_by_id[column_id]]
+                        median_difference = float(np.median(row_values - column_values))
+                        cell = {
+                            "row_algorithm_id": row_id,
+                            "column_algorithm_id": column_id,
+                            "kind": "median_rank_difference",
+                            "median_rank_difference": median_difference,
+                            "wins": wins,
+                            "ties": ties,
+                            "losses": losses,
+                            "text": f"Median Δrank\n{median_difference:+.2f}",
+                        }
+                    else:
+                        cell = {
+                            "row_algorithm_id": row_id,
+                            "column_algorithm_id": column_id,
+                            "kind": "win_tie_loss",
+                            "wins": wins,
+                            "ties": ties,
+                            "losses": losses,
+                            "text": f"W–T–L\n{wins}–{ties}–{losses}",
+                        }
+                axis.add_patch(Rectangle(
+                    (column_index - 0.47, row_index - 0.47),
+                    0.94, 0.94, facecolor=facecolor,
+                    edgecolor="white", linewidth=1.8,
+                ))
+                axis.text(
+                    column_index, row_index, cell["text"],
+                    ha="center", va="center", fontsize=9.5,
+                    color=text_color, fontweight="normal",
+                )
+                row_cells.append(cell)
+            matrix.append(row_cells)
+
+        labels = [names[item] for item in ordered_ids]
+        axis.set_xticks(range(count), labels=labels)
+        axis.set_yticks(range(count), labels=labels)
+        axis.xaxis.tick_top()
+        axis.tick_params(axis="both", labelsize=10, pad=10)
+        axis.set_title(
+            "Descriptive Pairwise Algorithm Comparison",
+            fontsize=14, fontweight="semibold", pad=28,
+        )
+        figure.text(
+            0.5, 0.105,
+            f"Upper triangle: median rank difference (row − column)  ·  "
+            f"Lower triangle: row W–T–L against column  ·  "
+            f"{len(problem_ids)} complete benchmark problems",
+            ha="center", va="center", fontsize=9, color="#495057",
+        )
+        figure.text(
+            0.5, 0.065,
+            "Green = row wins more often  ·  Red = row loses more often  ·  "
+            "Lower rank is better  ·  Descriptive only; no significance test",
+            ha="center", va="center", fontsize=8.5, color="#495057",
+        )
+
+        campaign_id = prepared.get("campaign_id", "campaign")
+        safe_campaign = "".join(
+            char if char.isalnum() or char in "-_" else "_"
+            for char in str(campaign_id)
+        ).strip("_") or "campaign"
+        files = []
+        try:
+            for output_format in formats:
+                path = destination / f"pairwise_descriptive_{safe_campaign}.{output_format}"
+                figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+                files.append({
+                    "format": output_format,
+                    "path": str(path),
+                    "algorithm_count": count,
+                    "problem_count": len(problem_ids),
+                })
+        finally:
+            figure.clear()
+
+        return {
+            "campaign_id": campaign_id,
+            "mode": "descriptive",
+            "statistical_unit": "problem",
+            "algorithm_order": [
+                {"algorithm_id": item, "algorithm_name": names[item],
+                 "average_rank": average_ranks[item]}
+                for item in ordered_ids
+            ],
+            "comparisons": list(pair_data.values()),
+            "matrix": matrix,
+            "files": files,
+            "summary": {
+                "algorithm_count": count,
+                "complete_problem_count": len(problem_ids),
+                "pairwise_comparison_count": len(pair_data),
+                "file_count": len(files),
+                "status": "available",
+                "mode": "descriptive",
+                "inferential_status": "suppressed_low_problem_count",
+                "minimum_inferential_problem_count": cls._minimum_inferential_blocks(
+                    count, 0.05
+                ),
+            },
+            "interpretation": (
+                "Descriptive comparison only. The upper triangle reports the "
+                "median per-problem rank difference (row minus column); the "
+                "lower triangle reports row wins, ties, and losses. Cell color "
+                "encodes the direction and balance of per-problem wins. No "
+                "p-values or inferential claims are reported."
+            ),
+        }
+
+    @classmethod
     def plot(
         cls,
         prepared: dict[str, Any],
@@ -1528,6 +1758,20 @@ class PairwiseStatisticalComparisonPlotter:
             require_two_algorithms=True,
             require_one_problem=True,
         )
+        win_tie_loss = statistical_analysis.get("pairwise_win_tie_loss")
+        if not isinstance(win_tie_loss, dict) or win_tie_loss.get("status") != "available":
+            raise ValueError("Available pairwise win/tie/loss results are required.")
+        minimum_blocks = cls._minimum_inferential_blocks(
+            len(algorithm_ids), 0.05
+        )
+        if len(problem_ids) < minimum_blocks:
+            return cls._plot_descriptive(
+                prepared, win_tie_loss, output_dir,
+                formats=output_formats, dpi=dpi,
+                algorithm_ids=algorithm_ids,
+                problem_ids=problem_ids,
+                ranks=ranks,
+            )
         wilcoxon = statistical_analysis.get("wilcoxon")
         win_tie_loss = statistical_analysis.get("pairwise_win_tie_loss")
         if not isinstance(wilcoxon, dict) or wilcoxon.get("status") != "available":
