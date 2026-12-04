@@ -552,7 +552,7 @@ class RankComparisonPlotter:
 
 
 class BoxPlotter:
-    """Render per-problem box plots from raw successful-Trial fitness values."""
+    """Render paginated and per-problem box plots from raw Trial fitness values."""
 
     SUPPORTED_FORMATS = frozenset({"png", "svg"})
     PALETTE = (
@@ -560,6 +560,156 @@ class BoxPlotter:
         "#72B7B2", "#B279A2", "#FF9DA6", "#9D755D",
         "#BAB0AC", "#EECA3B",
     )
+    DEFAULT_PROBLEMS_PER_PAGE = 6
+
+    @classmethod
+    def _render_problem(
+        cls,
+        axis: Any,
+        problem_id: str,
+        *,
+        algorithms: dict[str, dict[str, Any]],
+        problems: dict[str, dict[str, Any]],
+        groups: dict[tuple[str, str], list[float]],
+        algorithm_ids: list[str],
+        algorithm_names: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        available_ids = [
+            algorithm_id for algorithm_id in algorithm_ids
+            if (algorithm_id, problem_id) in groups
+        ]
+        if not available_ids:
+            axis.set_visible(False)
+            return []
+
+        data = [groups[(algorithm_id, problem_id)] for algorithm_id in available_ids]
+        labels = [
+            f"{algorithm_names[algorithm_id]}\\n(n={len(groups[(algorithm_id, problem_id)])})"
+            for algorithm_id in available_ids
+        ]
+        box = axis.boxplot(
+            data,
+            tick_labels=labels,
+            patch_artist=True,
+            showfliers=True,
+            showmeans=True,
+            meanprops={
+                "marker": "D", "markerfacecolor": "#222222",
+                "markeredgecolor": "white", "markersize": 4.5,
+            },
+            medianprops={"color": "#222222", "linewidth": 1.5},
+            whiskerprops={"color": "#555555", "linewidth": 1.0},
+            capprops={"color": "#555555", "linewidth": 1.0},
+            flierprops={
+                "marker": "o", "markerfacecolor": "#777777",
+                "markeredgecolor": "none", "markersize": 4, "alpha": 0.7,
+            },
+        )
+        for box_index, patch in enumerate(box["boxes"]):
+            algorithm_id = available_ids[box_index]
+            patch.set_facecolor(
+                cls.PALETTE[algorithm_ids.index(algorithm_id) % len(cls.PALETTE)]
+            )
+            patch.set_alpha(0.82)
+            patch.set_edgecolor("#444444")
+            patch.set_linewidth(0.8)
+
+        problem = problems[problem_id]
+        objective = problem.get("objective")
+        dimension = problem.get("dimension")
+        problem_label = (
+            f"{objective} ({dimension}D)"
+            if isinstance(objective, str) and objective.strip()
+            and isinstance(dimension, int) and not isinstance(dimension, bool)
+            else str(problem.get("name", problem_id))
+        )
+        direction = (
+            "lower is better" if problem["minmax"] == "min"
+            else "higher is better"
+        )
+        axis.set_title(problem_label)
+        axis.set_ylabel(f"Best fitness ({direction})")
+        axis.set_xlabel("Algorithm")
+        axis.grid(axis="y", alpha=0.25, linestyle="--")
+        axis.set_axisbelow(True)
+        axis.tick_params(axis="x", labelrotation=15)
+
+        summaries = []
+        for algorithm_id in available_ids:
+            values = np.asarray(groups[(algorithm_id, problem_id)], dtype=float)
+            q1, median, q3 = np.percentile(values, [25, 50, 75], method="linear")
+            summaries.append({
+                "algorithm_id": algorithm_id,
+                "algorithm_name": algorithm_names[algorithm_id],
+                "problem_id": problem_id,
+                "problem_name": problem.get("name", problem_id),
+                "trial_count": int(values.size),
+                "minimum": float(values.min()),
+                "q1": float(q1),
+                "median": float(median),
+                "q3": float(q3),
+                "maximum": float(values.max()),
+                "mean": float(values.mean()),
+            })
+        return summaries
+
+    @classmethod
+    def _make_figure(
+        cls,
+        problem_ids: list[str],
+        *,
+        page_number: int,
+        page_count: int,
+        campaign_id: str,
+        algorithms: dict[str, dict[str, Any]],
+        problems: dict[str, dict[str, Any]],
+        groups: dict[tuple[str, str], list[float]],
+        algorithm_ids: list[str],
+        algorithm_names: dict[str, str],
+        total_trial_count: int,
+        single_problem: bool = False,
+    ) -> tuple[Figure, list[dict[str, Any]]]:
+        if single_problem:
+            ncols, nrows = 1, 1
+            figure_size = (7.0, 5.2)
+        else:
+            ncols = min(3, len(problem_ids))
+            nrows = int(math.ceil(len(problem_ids) / ncols))
+            figure_size = (5.2 * ncols, 4.7 * nrows)
+
+        figure = Figure(figsize=figure_size, constrained_layout=True)
+        axes = figure.subplots(nrows, ncols, squeeze=False)
+        summaries = []
+        for problem_index, problem_id in enumerate(problem_ids):
+            axis = axes[problem_index // ncols][problem_index % ncols]
+            summaries.extend(cls._render_problem(
+                axis,
+                problem_id,
+                algorithms=algorithms,
+                problems=problems,
+                groups=groups,
+                algorithm_ids=algorithm_ids,
+                algorithm_names=algorithm_names,
+            ))
+
+        for unused_index in range(len(problem_ids), nrows * ncols):
+            axes[unused_index // ncols][unused_index % ncols].set_visible(False)
+
+        page_label = (
+            f"Page {page_number} of {page_count}"
+            if page_count > 1 and not single_problem else None
+        )
+        title_lines = [
+            "Final Fitness Distribution Across Trials",
+            f"{len(problem_ids)} benchmark problem(s) · {total_trial_count} successful Trials",
+            "Box: IQR · center: median · diamond: mean · whiskers: 1.5×IQR · dots: outliers",
+        ]
+        if page_label:
+            title_lines.insert(1, page_label)
+        if single_problem:
+            title_lines.insert(1, f"Benchmark: {problems[problem_ids[0]].get('name', problem_ids[0])}")
+        figure.suptitle("\\n".join(title_lines), fontsize=12)
+        return figure, summaries
 
     @classmethod
     def plot(
@@ -569,6 +719,9 @@ class BoxPlotter:
         *,
         formats: Iterable[str] = ("svg", "png"),
         dpi: int = 300,
+        problems_per_page: int = DEFAULT_PROBLEMS_PER_PAGE,
+        include_individual: bool = True,
+        include_pdf: bool = True,
     ) -> dict[str, Any]:
         if not isinstance(fitness_data, dict):
             raise TypeError("fitness_data must be a dictionary.")
@@ -588,6 +741,14 @@ class BoxPlotter:
             raise ValueError("formats must not contain duplicates.")
         if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi < 1:
             raise ValueError("dpi must be a positive integer.")
+        if (
+            isinstance(problems_per_page, bool)
+            or not isinstance(problems_per_page, int)
+            or problems_per_page < 1
+        ):
+            raise ValueError("problems_per_page must be a positive integer.")
+        if not isinstance(include_individual, bool) or not isinstance(include_pdf, bool):
+            raise TypeError("include_individual and include_pdf must be booleans.")
 
         campaign_id = fitness_data.get("campaign_id")
         if not isinstance(campaign_id, str) or not campaign_id.strip():
@@ -599,7 +760,6 @@ class BoxPlotter:
         algorithms: dict[str, dict[str, Any]] = {}
         problems: dict[str, dict[str, Any]] = {}
         groups: dict[tuple[str, str], list[float]] = {}
-
         for index, record in enumerate(records):
             if not isinstance(record, dict):
                 raise ValueError(f"fitness_data.records[{index}] must be a dictionary.")
@@ -621,13 +781,11 @@ class BoxPlotter:
             normalized_values = []
             for value in values:
                 if (
-                    isinstance(value, bool)
-                    or not isinstance(value, Real)
+                    isinstance(value, bool) or not isinstance(value, Real)
                     or not math.isfinite(float(value))
                 ):
                     raise ValueError(f"Record {index} contains a non-finite fitness value.")
                 normalized_values.append(float(value))
-
             if algorithm_id in algorithms and algorithms[algorithm_id] != algorithm:
                 raise ValueError(f"Inconsistent algorithm metadata for {algorithm_id!r}.")
             if problem_id in problems and problems[problem_id] != problem:
@@ -647,14 +805,9 @@ class BoxPlotter:
 
         algorithm_ids = sorted(
             algorithms,
-            key=lambda item: (
-                str(algorithms[item].get("name", item)).casefold(),
-                item,
-            ),
+            key=lambda item: (str(algorithms[item].get("name", item)).casefold(), item),
         )
-        problem_ids = list(dict.fromkeys(
-            record["problem_id"] for record in records
-        ))
+        problem_ids = list(dict.fromkeys(record["problem_id"] for record in records))
         algorithm_names = {
             item: (
                 algorithms[item].get("name")
@@ -664,106 +817,11 @@ class BoxPlotter:
             )
             for item in algorithm_ids
         }
-
-        ncols = min(3, len(problem_ids))
-        nrows = int(math.ceil(len(problem_ids) / ncols))
-        figure = Figure(
-            figsize=(5.2 * ncols, 4.7 * nrows),
-            constrained_layout=True,
-        )
-        axes = figure.subplots(nrows, ncols, squeeze=False)
-        group_summaries = []
-        total_trials = 0
-
-        for problem_index, problem_id in enumerate(problem_ids):
-            axis = axes[problem_index // ncols][problem_index % ncols]
-            available_ids = [
-                algorithm_id
-                for algorithm_id in algorithm_ids
-                if (algorithm_id, problem_id) in groups
-            ]
-            if not available_ids:
-                axis.set_visible(False)
-                continue
-
-            data = [groups[(algorithm_id, problem_id)] for algorithm_id in available_ids]
-            labels = [
-                f"{algorithm_names[algorithm_id]}\n(n={len(groups[(algorithm_id, problem_id)])})"
-                for algorithm_id in available_ids
-            ]
-            box = axis.boxplot(
-                data,
-                tick_labels=labels,
-                patch_artist=True,
-                showfliers=True,
-                showmeans=True,
-                meanprops={
-                    "marker": "D",
-                    "markerfacecolor": "#222222",
-                    "markeredgecolor": "white",
-                    "markersize": 4.5,
-                },
-                medianprops={"color": "#222222", "linewidth": 1.5},
-                whiskerprops={"color": "#555555", "linewidth": 1.0},
-                capprops={"color": "#555555", "linewidth": 1.0},
-                flierprops={
-                    "marker": "o",
-                    "markerfacecolor": "#777777",
-                    "markeredgecolor": "none",
-                    "markersize": 4,
-                    "alpha": 0.7,
-                },
-            )
-            for box_index, patch in enumerate(box["boxes"]):
-                patch.set_facecolor(cls.PALETTE[algorithm_ids.index(available_ids[box_index]) % len(cls.PALETTE)])
-                patch.set_alpha(0.82)
-                patch.set_edgecolor("#444444")
-                patch.set_linewidth(0.8)
-
-            problem = problems[problem_id]
-            objective = problem.get("objective")
-            dimension = problem.get("dimension")
-            problem_label = (
-                f"{objective} ({dimension}D)"
-                if isinstance(objective, str) and objective.strip()
-                and isinstance(dimension, int) and not isinstance(dimension, bool)
-                else str(problem.get("name", problem_id))
-            )
-            direction = "lower is better" if problem["minmax"] == "min" else "higher is better"
-            axis.set_title(problem_label)
-            axis.set_ylabel(f"Best fitness ({direction})")
-            axis.set_xlabel("Algorithm")
-            axis.grid(axis="y", alpha=0.25, linestyle="--")
-            axis.set_axisbelow(True)
-            axis.tick_params(axis="x", labelrotation=15)
-
-            for algorithm_id in available_ids:
-                values = np.asarray(groups[(algorithm_id, problem_id)], dtype=float)
-                q1, median, q3 = np.percentile(values, [25, 50, 75], method="linear")
-                total_trials += len(values)
-                group_summaries.append({
-                    "algorithm_id": algorithm_id,
-                    "algorithm_name": algorithm_names[algorithm_id],
-                    "problem_id": problem_id,
-                    "problem_name": problem.get("name", problem_id),
-                    "trial_count": int(values.size),
-                    "minimum": float(values.min()),
-                    "q1": float(q1),
-                    "median": float(median),
-                    "q3": float(q3),
-                    "maximum": float(values.max()),
-                    "mean": float(values.mean()),
-                })
-
-        for unused_index in range(len(problem_ids), nrows * ncols):
-            axes[unused_index // ncols][unused_index % ncols].set_visible(False)
-
-        figure.suptitle(
-            "Final Fitness Distribution Across Trials\n"
-            f"{len(problem_ids)} benchmark problems · {total_trials} successful Trials\n"
-            "Box: IQR · center: median · diamond: mean · whiskers: 1.5×IQR · dots: outliers",
-            fontsize=12,
-        )
+        total_trials = sum(len(values) for values in groups.values())
+        page_problem_ids = [
+            problem_ids[index:index + problems_per_page]
+            for index in range(0, len(problem_ids), problems_per_page)
+        ]
 
         destination = Path(output_dir)
         destination.mkdir(parents=True, exist_ok=True)
@@ -771,24 +829,96 @@ class BoxPlotter:
             char if char.isalnum() or char in "-_" else "_"
             for char in campaign_id
         ).strip("_") or "campaign"
-        files = []
+        page_files = []
+        individual_files = []
+        group_summaries = []
+        pdf_path = destination / f"box_plot_{safe_campaign}.pdf" if include_pdf else None
+
+        from matplotlib.backends.backend_pdf import PdfPages
+
+        pdf_context = PdfPages(pdf_path) if pdf_path is not None else None
         try:
-            for output_format in output_formats:
-                path = destination / f"box_plot_{safe_campaign}.{output_format}"
-                figure.savefig(
-                    path,
-                    format=output_format,
-                    dpi=dpi,
-                    bbox_inches="tight",
+            for page_index, page_ids in enumerate(page_problem_ids, start=1):
+                figure, page_summaries = cls._make_figure(
+                    page_ids,
+                    page_number=page_index,
+                    page_count=len(page_problem_ids),
+                    campaign_id=campaign_id,
+                    algorithms=algorithms,
+                    problems=problems,
+                    groups=groups,
+                    algorithm_ids=algorithm_ids,
+                    algorithm_names=algorithm_names,
+                    total_trial_count=total_trials,
                 )
-                files.append({
-                    "format": output_format,
-                    "path": str(path),
-                    "algorithm_count": len(algorithms),
-                    "problem_count": len(problem_ids),
-                })
+                group_summaries.extend(page_summaries)
+                try:
+                    if pdf_context is not None:
+                        pdf_context.savefig(figure, dpi=dpi, bbox_inches="tight")
+                    for output_format in output_formats:
+                        suffix = f"_page_{page_index:02d}" if len(page_problem_ids) > 1 else ""
+                        path = destination / f"box_plot_{safe_campaign}{suffix}.{output_format}"
+                        figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+                        page_files.append({
+                            "format": output_format,
+                            "path": str(path),
+                            "page": page_index,
+                            "problem_ids": page_ids,
+                            "algorithm_count": len(algorithms),
+                            "problem_count": len(page_ids),
+                        })
+                finally:
+                    figure.clear()
+
+            if include_individual:
+                for problem_index, problem_id in enumerate(problem_ids, start=1):
+                    figure, _ = cls._make_figure(
+                        [problem_id],
+                        page_number=problem_index,
+                        page_count=len(problem_ids),
+                        campaign_id=campaign_id,
+                        algorithms=algorithms,
+                        problems=problems,
+                        groups=groups,
+                        algorithm_ids=algorithm_ids,
+                        algorithm_names=algorithm_names,
+                        total_trial_count=sum(
+                            len(values) for (algorithm_id, current_problem), values in groups.items()
+                            if current_problem == problem_id
+                        ),
+                        single_problem=True,
+                    )
+                    safe_problem = "".join(
+                        char if char.isalnum() or char in "-_" else "_"
+                        for char in str(problem_id)
+                    ).strip("_") or f"problem_{problem_index:02d}"
+                    try:
+                        for output_format in output_formats:
+                            path = destination / (
+                                f"box_plot_{safe_campaign}_problem_{problem_index:03d}_"
+                                f"{safe_problem}.{output_format}"
+                            )
+                            figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
+                            individual_files.append({
+                                "format": output_format,
+                                "path": str(path),
+                                "problem_id": problem_id,
+                                "problem_count": 1,
+                                "algorithm_count": len(algorithms),
+                            })
+                    finally:
+                        figure.clear()
         finally:
-            figure.clear()
+            if pdf_context is not None:
+                pdf_context.close()
+
+        all_files = page_files + individual_files
+        if pdf_path is not None:
+            all_files.append({
+                "format": "pdf",
+                "path": str(pdf_path),
+                "page_count": len(page_problem_ids),
+            })
 
         return {
             "campaign_id": campaign_id,
@@ -807,19 +937,34 @@ class BoxPlotter:
                 for item in problem_ids
             ],
             "group_summaries": group_summaries,
-            "files": files,
+            "files": page_files,
+            "individual_files": individual_files,
+            "pdf_file": (
+                {"format": "pdf", "path": str(pdf_path), "page_count": len(page_problem_ids)}
+                if pdf_path is not None else None
+            ),
+            "pagination": {
+                "problems_per_page": problems_per_page,
+                "page_count": len(page_problem_ids),
+                "page_problem_ids": page_problem_ids,
+            },
             "summary": {
                 "algorithm_count": len(algorithms),
                 "problem_count": len(problem_ids),
                 "group_count": len(group_summaries),
                 "successful_trial_count": total_trials,
-                "file_count": len(files),
+                "page_count": len(page_problem_ids),
+                "page_file_count": len(page_files),
+                "individual_plot_count": len(individual_files),
+                "pdf_page_count": len(page_problem_ids) if pdf_path is not None else 0,
+                "file_count": len(all_files),
             },
             "interpretation": (
                 "Boxes show the interquartile range and median; whiskers use "
                 "the 1.5×IQR rule, points beyond whiskers are plotted as outliers, "
                 "and diamond markers show the mean. Only successful, audit-approved "
-                "Trial best_fitness values are included. Distributions are descriptive "
-                "and do not establish statistical significance."
+                "Trial best_fitness values are included. Each benchmark problem has "
+                "its own y-axis; pages are split to preserve readability. Distributions "
+                "are descriptive and do not establish statistical significance."
             ),
         }
