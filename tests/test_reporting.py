@@ -1,0 +1,255 @@
+import pytest
+
+from mha.reporting import ConvergenceAnalyzer
+
+
+CAMPAIGN_ID = "campaign_convergence"
+
+
+def make_metadata(
+    *,
+    algorithm_name="AlgorithmA",
+    problem_name="Sphere",
+    minmax="min",
+):
+    return {
+        "algorithm": {
+            "name": algorithm_name,
+            "module": "tests.synthetic",
+            "class": algorithm_name,
+            "package": {"name": "mealpy", "version": "3.0.3"},
+            "parameters": {"epoch": 10, "pop_size": 5},
+            "source": None,
+        },
+        "problem": {
+            "name": problem_name,
+            "category": "benchmark",
+            "objective": "sphere",
+            "minmax": minmax,
+            "dimension": 2,
+            "bounds": {"lower": -5.0, "upper": 5.0},
+            "metadata": {},
+        },
+    }
+
+
+def make_trial(
+    seed,
+    curve,
+    *,
+    status="success",
+    algorithm_name="AlgorithmA",
+    problem_name="Sphere",
+    minmax="min",
+):
+    return {
+        "identity": {
+            "experiment_id": f"exp_{algorithm_name}_{problem_name}",
+            "trial_id": f"trial_{seed}",
+            "seed": seed,
+        },
+        "configuration": {"minmax": minmax},
+        "execution": {"status": status},
+        "convergence": [
+            {"fe": fe, "best_fitness": fitness}
+            for fe, fitness in curve
+        ],
+    }
+
+
+def make_experiment(
+    experiment_id,
+    trials,
+    *,
+    audit_complete=True,
+    load_errors=None,
+    algorithm_name="AlgorithmA",
+    problem_name="Sphere",
+    minmax="min",
+):
+    return {
+        "experiment_id": experiment_id,
+        "metadata": make_metadata(
+            algorithm_name=algorithm_name,
+            problem_name=problem_name,
+            minmax=minmax,
+        ),
+        "audit": {"is_complete": audit_complete},
+        "load_errors": load_errors or [],
+        "trials": trials,
+    }
+
+
+def make_campaign(experiments):
+    return {
+        "campaign_id": CAMPAIGN_ID,
+        "experiments": experiments,
+    }
+
+
+def test_aggregates_successful_trials_on_common_fe_support():
+    campaign = make_campaign([
+        make_experiment(
+            "exp_1",
+            [
+                make_trial(1, [(1, 10.0), (2, 8.0), (3, 7.0), (4, 6.0)]),
+                make_trial(2, [(1, 12.0), (2, 9.0), (3, 8.0)]),
+            ],
+        )
+    ])
+
+    result = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert result["summary"]["group_count"] == 1
+    assert result["summary"]["included_trial_count"] == 2
+
+    record = result["records"][0]
+    assert record["common_max_fe"] == 3
+    assert [point["fe"] for point in record["summary"]] == [1, 2, 3]
+
+    final = record["summary"][-1]
+    assert final["trial_count"] == 2
+    assert final["mean"] == pytest.approx(7.5)
+    assert final["median"] == pytest.approx(7.5)
+    assert final["standard_deviation"] == pytest.approx(0.70710678118)
+    assert final["minimum"] == 7.0
+    assert final["maximum"] == 8.0
+    assert final["q1"] == pytest.approx(7.25)
+    assert final["q3"] == pytest.approx(7.75)
+    assert final["iqr"] == pytest.approx(0.5)
+
+
+def test_does_not_extrapolate_beyond_earliest_trial_termination():
+    campaign = make_campaign([
+        make_experiment(
+            "exp_1",
+            [
+                make_trial(1, [(1, 5.0), (2, 4.0), (3, 3.0), (4, 2.0)]),
+                make_trial(2, [(1, 6.0), (2, 5.0)]),
+            ],
+        )
+    ])
+
+    record = ConvergenceAnalyzer.analyze_campaign(campaign)["records"][0]
+
+    assert record["common_max_fe"] == 2
+    assert len(record["summary"]) == 2
+    assert len(record["trials"][0]["curve"]) == 4
+    assert len(record["trials"][1]["curve"]) == 2
+
+
+def test_excludes_incomplete_experiments_and_non_successful_trials():
+    campaign = make_campaign([
+        make_experiment(
+            "complete",
+            [
+                make_trial(1, [(1, 4.0), (2, 3.0)]),
+                make_trial(
+                    2,
+                    [(1, 9.0)],
+                    status="failed",
+                ),
+            ],
+        ),
+        make_experiment(
+            "incomplete",
+            [make_trial(3, [(1, 100.0), (2, 90.0)])],
+            audit_complete=False,
+        ),
+    ])
+
+    result = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert result["summary"]["included_trial_count"] == 1
+    assert result["summary"]["excluded_record_count"] == 2
+    assert len(result["records"]) == 1
+    assert result["records"][0]["trial_count"] == 1
+    assert result["records"][0]["summary"][0]["standard_deviation"] is None
+
+
+def test_keeps_maximization_fitness_in_original_orientation():
+    campaign = make_campaign([
+        make_experiment(
+            "maximize",
+            [
+                make_trial(
+                    1,
+                    [(1, 1.0), (2, 3.0)],
+                    minmax="max",
+                ),
+                make_trial(
+                    2,
+                    [(1, 2.0), (2, 4.0)],
+                    minmax="max",
+                ),
+            ],
+            minmax="max",
+        )
+    ])
+
+    record = ConvergenceAnalyzer.analyze_campaign(campaign)["records"][0]
+
+    assert record["minmax"] == "max"
+    assert record["summary"][1]["mean"] == pytest.approx(3.5)
+    assert record["summary"][1]["minimum"] == 3.0
+    assert record["summary"][1]["maximum"] == 4.0
+
+
+def test_separates_algorithm_problem_groups():
+    campaign = make_campaign([
+        make_experiment(
+            "algorithm_a",
+            [make_trial(1, [(1, 5.0), (2, 4.0)])],
+        ),
+        make_experiment(
+            "algorithm_b",
+            [
+                make_trial(
+                    2,
+                    [(1, 6.0), (2, 3.0)],
+                    algorithm_name="AlgorithmB",
+                )
+            ],
+            algorithm_name="AlgorithmB",
+        ),
+        make_experiment(
+            "problem_other",
+            [
+                make_trial(
+                    3,
+                    [(1, 8.0), (2, 7.0)],
+                    problem_name="Rastrigin",
+                )
+            ],
+            problem_name="Rastrigin",
+        ),
+    ])
+
+    result = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert result["summary"]["group_count"] == 3
+    assert result["summary"]["included_trial_count"] == 3
+
+
+def test_rejects_malformed_convergence_curve_without_aborting_campaign():
+    campaign = make_campaign([
+        make_experiment(
+            "mixed",
+            [
+                make_trial(1, [(1, 5.0), (2, 4.0)]),
+                make_trial(2, [(1, 6.0), (1, 5.0)]),
+            ],
+        )
+    ])
+
+    result = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert result["summary"]["included_trial_count"] == 1
+    assert result["summary"]["excluded_record_count"] == 1
+    assert result["records"][0]["trial_count"] == 1
+
+
+@pytest.mark.parametrize("campaign", [None, [], {}])
+def test_validates_campaign_input(campaign):
+    with pytest.raises((TypeError, ValueError)):
+        ConvergenceAnalyzer.analyze_campaign(campaign)
