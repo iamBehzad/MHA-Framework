@@ -326,3 +326,222 @@ class ConvergenceAnalyzer:
                 "excluded_record_count": len(exclusions),
             },
         }
+
+
+
+class TrialFitnessAnalyzer:
+    """Extract raw best-fitness values from successful, audit-approved Trials.
+
+    The campaign must be loaded through AnalysisEngine so that its Trial
+    records have already passed the storage audit. Valid Trials from an
+    otherwise incomplete Experiment remain eligible.
+    """
+
+    @staticmethod
+    def _canonical_id(value: dict[str, Any]) -> str:
+        return json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+
+    @classmethod
+    def analyze_campaign(
+        cls,
+        campaign: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not isinstance(campaign, dict):
+            raise TypeError("campaign must be a dictionary.")
+
+        campaign_id = campaign.get("campaign_id")
+        if not isinstance(campaign_id, str) or not campaign_id.strip():
+            raise ValueError("campaign.campaign_id must be a non-empty string.")
+
+        experiments = campaign.get("experiments")
+        if not isinstance(experiments, list):
+            raise ValueError("campaign.experiments must be a list.")
+
+        groups: dict[str, dict[str, Any]] = {}
+        exclusions: list[dict[str, Any]] = []
+
+        for experiment in experiments:
+            if not isinstance(experiment, dict):
+                exclusions.append({
+                    "experiment_id": None,
+                    "reason": "Experiment record must be a dictionary.",
+                })
+                continue
+
+            experiment_id = experiment.get("experiment_id")
+            metadata = experiment.get("metadata")
+            if not isinstance(metadata, dict):
+                exclusions.append({
+                    "experiment_id": experiment_id,
+                    "reason": "Experiment metadata is unavailable.",
+                })
+                continue
+
+            try:
+                algorithm = ResultAggregator._algorithm_configuration(metadata)
+                problem = ResultAggregator._problem_configuration(metadata)
+                protocol = ResultAggregator._experiment_protocol(metadata)
+                algorithm_id = cls._canonical_id(algorithm)
+                problem_id = cls._canonical_id(problem)
+                protocol_id = cls._canonical_id(protocol)
+            except (TypeError, ValueError) as exc:
+                exclusions.append({
+                    "experiment_id": experiment_id,
+                    "reason": f"Invalid algorithm, problem, or protocol metadata: {exc}",
+                })
+                continue
+
+            group_key = cls._canonical_id({
+                "algorithm_id": algorithm_id,
+                "problem_id": problem_id,
+            })
+            group = groups.get(group_key)
+
+            if group is not None and group["protocol_id"] != protocol_id:
+                exclusions.append({
+                    "experiment_id": experiment_id,
+                    "reason": (
+                        "Experiment protocol mismatch within the same "
+                        "algorithm/problem group."
+                    ),
+                })
+                continue
+
+            if group is None:
+                group = {
+                    "algorithm_id": algorithm_id,
+                    "algorithm": algorithm,
+                    "problem_id": problem_id,
+                    "problem": problem,
+                    "protocol_id": protocol_id,
+                    "protocol": protocol,
+                    "experiment_ids": [],
+                    "trials": [],
+                }
+                groups[group_key] = group
+
+            group["experiment_ids"].append(experiment_id)
+            trials = experiment.get("trials")
+            if not isinstance(trials, list):
+                exclusions.append({
+                    "experiment_id": experiment_id,
+                    "reason": "Experiment trials must be a list.",
+                })
+                continue
+
+            for trial_index, trial in enumerate(trials):
+                if not isinstance(trial, dict):
+                    exclusions.append({
+                        "experiment_id": experiment_id,
+                        "reason": f"Trial at index {trial_index} is invalid.",
+                    })
+                    continue
+
+                identity = trial.get("identity")
+                identity = identity if isinstance(identity, dict) else {}
+                trial_id = identity.get("trial_id")
+                seed = identity.get("seed")
+                execution = trial.get("execution")
+
+                if not isinstance(execution, dict):
+                    exclusions.append({
+                        "experiment_id": experiment_id,
+                        "trial_id": trial_id,
+                        "reason": "Trial execution metadata is unavailable.",
+                    })
+                    continue
+
+                status = execution.get("status")
+                if status != "success":
+                    exclusions.append({
+                        "experiment_id": experiment_id,
+                        "trial_id": trial_id,
+                        "reason": f"Trial status is {status!r}; only successful Trials are included.",
+                    })
+                    continue
+
+                optimization = trial.get("optimization")
+                if not isinstance(optimization, dict):
+                    exclusions.append({
+                        "experiment_id": experiment_id,
+                        "trial_id": trial_id,
+                        "reason": "Successful Trial has no optimization record.",
+                    })
+                    continue
+
+                fitness = optimization.get("best_fitness")
+                if (
+                    isinstance(fitness, bool)
+                    or not isinstance(fitness, Real)
+                    or not math.isfinite(float(fitness))
+                ):
+                    exclusions.append({
+                        "experiment_id": experiment_id,
+                        "trial_id": trial_id,
+                        "reason": "Successful Trial best_fitness must be a finite number.",
+                    })
+                    continue
+
+                group["trials"].append({
+                    "experiment_id": experiment_id,
+                    "trial_id": trial_id,
+                    "seed": seed,
+                    "fitness": float(fitness),
+                })
+
+        records = []
+        for group in groups.values():
+            trials = sorted(
+                group["trials"],
+                key=lambda item: (
+                    item["experiment_id"] or "",
+                    item["trial_id"] or "",
+                    item["seed"] if isinstance(item["seed"], int) else -1,
+                ),
+            )
+            if not trials:
+                continue
+
+            records.append({
+                "algorithm_id": group["algorithm_id"],
+                "algorithm": group["algorithm"],
+                "problem_id": group["problem_id"],
+                "problem": group["problem"],
+                "protocol": group["protocol"],
+                "minmax": group["problem"]["minmax"],
+                "experiment_ids": sorted(
+                    item for item in group["experiment_ids"] if item is not None
+                ),
+                "trial_count": len(trials),
+                "values": [item["fitness"] for item in trials],
+                "trials": trials,
+            })
+
+        records.sort(
+            key=lambda item: (item["problem_id"], item["algorithm_id"])
+        )
+
+        return {
+            "campaign_id": campaign_id,
+            "records": records,
+            "exclusions": exclusions,
+            "summary": {
+                "group_count": len(records),
+                "algorithm_count": len({
+                    item["algorithm_id"] for item in records
+                }),
+                "problem_count": len({
+                    item["problem_id"] for item in records
+                }),
+                "included_trial_count": sum(
+                    item["trial_count"] for item in records
+                ),
+                "excluded_record_count": len(exclusions),
+            },
+        }
