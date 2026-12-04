@@ -825,7 +825,14 @@ class BoxPlotter:
         ]
 
         destination = Path(output_dir)
-        destination.mkdir(parents=True, exist_ok=True)
+        overview_dir = destination / "overview"
+        individual_dir = destination / "individual"
+        report_dir = destination / "report"
+        overview_dir.mkdir(parents=True, exist_ok=True)
+        if include_individual:
+            individual_dir.mkdir(parents=True, exist_ok=True)
+        if include_pdf:
+            report_dir.mkdir(parents=True, exist_ok=True)
         safe_campaign = "".join(
             char if char.isalnum() or char in "-_" else "_"
             for char in campaign_id
@@ -833,7 +840,7 @@ class BoxPlotter:
         page_files = []
         individual_files = []
         group_summaries = []
-        pdf_path = destination / f"box_plot_{safe_campaign}.pdf" if include_pdf else None
+        pdf_path = report_dir / f"box_plot_{safe_campaign}.pdf" if include_pdf else None
 
         from matplotlib.backends.backend_pdf import PdfPages
 
@@ -858,7 +865,7 @@ class BoxPlotter:
                         pdf_context.savefig(figure, dpi=dpi, bbox_inches="tight")
                     for output_format in output_formats:
                         suffix = f"_page_{page_index:02d}" if len(page_problem_ids) > 1 else ""
-                        path = destination / f"box_plot_{safe_campaign}{suffix}.{output_format}"
+                        path = overview_dir / f"box_plot_{safe_campaign}{suffix}.{output_format}"
                         figure.savefig(path, format=output_format, dpi=dpi, bbox_inches="tight")
                         page_files.append({
                             "format": output_format,
@@ -905,7 +912,7 @@ class BoxPlotter:
                     )
                     try:
                         for output_format in output_formats:
-                            path = destination / (
+                            path = individual_dir / (
                                 f"box_plot_{safe_campaign}_problem_{problem_index:03d}_"
                                 f"{safe_problem}.{output_format}"
                             )
