@@ -16,6 +16,8 @@ from mha.aggregation import ResultAggregator
 from mha.comparison import ComparisonBuilder
 from mha.plotting import ConvergencePlotter
 from mha.reporting import ConvergenceAnalyzer, TrialFitnessAnalyzer
+from mha.runtime import RuntimeAnalyzer
+from mha.runtime_plotting import RuntimeComparisonPlotter
 from mha.statistics import StatisticalAnalyzer
 from mha.statistical_plotting import (
     AverageRankPlotter,
@@ -144,7 +146,7 @@ class AnalysisRunRunner:
             "status": "running",
             "configuration": {
                 "analyses": (
-                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison"]
+                    ["convergence", "average_rank", "rank_comparison", "critical_difference", "box_plot", "violin_plot", "pairwise_statistical_comparison", "runtime_comparison"]
                     if include_average_rank else ["convergence"]
                 ),
                 "comparison_statistic": statistic if include_average_rank else None,
@@ -161,6 +163,11 @@ class AnalysisRunRunner:
                     "problems_per_page": ViolinPlotter.DEFAULT_PROBLEMS_PER_PAGE,
                     "individual_plots": True,
                     "multipage_pdf": True,
+                },
+                "runtime_comparison": {
+                    "statistic": "median",
+                    "interval": "interquartile_range",
+                    "problems_per_page": RuntimeComparisonPlotter.DEFAULT_PROBLEMS_PER_PAGE,
                 },
             },
             "artifacts": {},
@@ -249,6 +256,71 @@ class AnalysisRunRunner:
                 trial_fitness_summary = trial_fitness.get("summary", {})
                 trial_algorithm_count = trial_fitness_summary.get("algorithm_count", 0)
                 trial_problem_count = trial_fitness_summary.get("problem_count", 0)
+
+                runtime_data = RuntimeAnalyzer.analyze_campaign(campaign)
+                runtime_data_path = run_dir / "runtime_comparison_data.json"
+                self._write_json(runtime_data_path, runtime_data)
+                manifest["artifacts"]["runtime_comparison_data"] = self._relative(
+                    runtime_data_path, run_dir
+                )
+
+                runtime_plot = RuntimeComparisonPlotter.plot(
+                    runtime_data,
+                    run_dir / "plots" / "runtime_comparison" / "overview",
+                    formats=output_formats,
+                    dpi=dpi,
+                )
+                runtime_plot_path = run_dir / "runtime_comparison.json"
+                self._write_json(runtime_plot_path, runtime_plot)
+                manifest["artifacts"].update({
+                    "runtime_comparison_plot_data": self._relative(
+                        runtime_plot_path, run_dir
+                    ),
+                    "runtime_comparison_plots": [
+                        {
+                            **item,
+                            "path": self._relative(item["path"], run_dir),
+                        }
+                        for item in runtime_plot["files"]
+                    ],
+                })
+                manifest["summary"]["runtime_comparison"] = {
+                    **runtime_plot["summary"],
+                    "status": (
+                        "available"
+                        if runtime_plot["summary"]["panel_count"] > 0
+                        else "not_available"
+                    ),
+                }
+
+                if runtime_data.get("exclusions"):
+                    manifest["warnings"].append({
+                        "type": "runtime_comparison_exclusions",
+                        "count": len(runtime_data["exclusions"]),
+                        "message": (
+                            "Some Trial records were excluded from runtime "
+                            "analysis; see runtime_comparison_data.json."
+                        ),
+                    })
+
+                if runtime_plot["summary"]["panel_count"] == 0:
+                    manifest["warnings"].append({
+                        "type": "runtime_comparison_not_available",
+                        "message": (
+                            "Runtime comparison requires at least two "
+                            "algorithms sharing the same problem, experiment "
+                            "protocol, and execution mode."
+                        ),
+                    })
+                if runtime_plot.get("skipped_panels"):
+                    manifest["warnings"].append({
+                        "type": "runtime_comparison_panels_skipped",
+                        "count": len(runtime_plot["skipped_panels"]),
+                        "message": (
+                            "Some runtime panels had fewer than two comparable "
+                            "algorithms; see runtime_comparison.json."
+                        ),
+                    })
 
                 if trial_algorithm_count >= 2 and trial_problem_count >= 1:
                     box_plot = BoxPlotter.plot(
