@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict
 from numbers import Real
 from typing import Any
 
@@ -69,6 +68,11 @@ class ConvergenceAnalyzer:
             curve.append((fe, float(fitness)))
             previous_fe = fe
 
+        if curve[0][0] != 1:
+            raise ValueError(
+                "A convergence curve must start at FE=1."
+            )
+
         return curve
 
     @classmethod
@@ -98,7 +102,7 @@ class ConvergenceAnalyzer:
         groups: dict[str, dict[str, Any]] = {}
         exclusions: list[dict[str, Any]] = []
 
-        for experiment_index, experiment in enumerate(experiments):
+        for experiment in experiments:
             if not isinstance(experiment, dict):
                 exclusions.append({
                     "experiment_id": None,
@@ -215,11 +219,13 @@ class ConvergenceAnalyzer:
                     })
                     continue
 
+                identity = trial.get("identity")
+                identity = identity if isinstance(identity, dict) else {}
+
                 if execution.get("status") != "success":
                     exclusions.append({
                         "experiment_id": experiment_id,
-                        "trial_id": trial.get("identity", {}).get("trial_id")
-                        if isinstance(trial.get("identity"), dict) else None,
+                        "trial_id": identity.get("trial_id"),
                         "reason": "Only successful Trials are included.",
                     })
                     continue
@@ -229,14 +235,10 @@ class ConvergenceAnalyzer:
                 except (TypeError, ValueError) as exc:
                     exclusions.append({
                         "experiment_id": experiment_id,
-                        "trial_id": trial.get("identity", {}).get("trial_id")
-                        if isinstance(trial.get("identity"), dict) else None,
+                        "trial_id": identity.get("trial_id"),
                         "reason": str(exc),
                     })
                     continue
-
-                identity = trial.get("identity")
-                identity = identity if isinstance(identity, dict) else {}
 
                 group["trials"].append({
                     "experiment_id": experiment_id,
@@ -264,19 +266,18 @@ class ConvergenceAnalyzer:
                 trial["curve"][-1][0]
                 for trial in trials
             )
-            common_fes = list(range(1, common_max_fe + 1))
-
-            aligned_values = {
-                fe: [
-                    dict(trial["curve"])[fe]
-                    for trial in trials
-                ]
-                for fe in common_fes
-            }
+            common_fes = range(1, common_max_fe + 1)
+            curve_maps = [
+                dict(trial["curve"])
+                for trial in trials
+            ]
 
             summary = []
             for fe in common_fes:
-                values = aligned_values[fe]
+                values = [
+                    curve_map[fe]
+                    for curve_map in curve_maps
+                ]
                 q1, q3 = np.percentile(
                     values,
                     [25, 75],
