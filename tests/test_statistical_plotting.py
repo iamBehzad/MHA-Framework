@@ -284,6 +284,9 @@ def test_box_plot_exports_svg_and_png_from_trial_values(tmp_path):
     assert result["pdf_file"]["page_count"] == 1
     assert Path(result["pdf_file"]["path"]).is_file()
     assert all(Path(item["path"]).is_file() for item in result["files"] + result["individual_files"])
+    assert all(Path(item["path"]).parent.name == "overview" for item in result["files"])
+    assert all(Path(item["path"]).parent.name == "individual" for item in result["individual_files"])
+    assert Path(result["pdf_file"]["path"]).parent.name == "report"
     assert "do not establish statistical significance" in result["interpretation"]
 
 
