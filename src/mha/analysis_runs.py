@@ -437,7 +437,6 @@ class AnalysisRunRunner:
                     manifest["artifacts"]["statistical_analysis_data"] = (
                         self._relative(statistical_path, run_dir)
                     )
-                    wilcoxon = statistical_analysis.get("wilcoxon")
                     pairwise_wtl = statistical_analysis.get("pairwise_win_tie_loss")
                     if (
                         isinstance(pairwise_wtl, dict)
@@ -467,6 +466,23 @@ class AnalysisRunRunner:
                         manifest["summary"]["pairwise_statistical_comparison"] = (
                             pairwise_plot["summary"]
                         )
+                        if pairwise_plot.get("mode") == "descriptive":
+                            pairwise_summary = pairwise_plot.get("summary", {})
+                            manifest["warnings"].append({
+                                "type": "pairwise_inference_suppressed",
+                                "complete_problem_count": pairwise_summary.get(
+                                    "complete_problem_count"
+                                ),
+                                "minimum_inferential_problem_count": pairwise_summary.get(
+                                    "minimum_inferential_problem_count"
+                                ),
+                                "message": (
+                                    "Pairwise output is descriptive only because "
+                                    "the number of complete benchmark problems is "
+                                    "below the theoretical minimum screening floor; "
+                                    "no pairwise p-values are reported."
+                                ),
+                            })
                     else:
                         reason = (
                             pairwise_wtl.get("reason", "Pairwise win/tie/loss results are unavailable.")
