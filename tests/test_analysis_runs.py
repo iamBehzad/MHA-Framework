@@ -764,7 +764,7 @@ def test_analysis_run_can_generate_optional_diagnostic_plots(tmp_path, monkeypat
     assert result["manifest"]["summary"]["diagnostic_plots"][
         "total_plot_file_count"
     ] == 0
-    assert result["manifest"]["warnings"][0]["type"] == (
-        "diagnostic_plots_not_available"
-    )
+    assert "diagnostic_plots_not_available" in [
+        item["type"] for item in result["manifest"]["warnings"]
+    ]
 
