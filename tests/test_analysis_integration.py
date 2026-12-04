@@ -8,6 +8,7 @@ from mha.core import ExperimentResult, TrialResult
 from mha.execution import ExperimentRunner
 from mha.statistics import StatisticalAnalyzer
 from mha.storage import ResultStore
+from mha.reporting import ConvergenceAnalyzer
 
 
 CAMPAIGN_ID = "campaign_analysis_integration"
@@ -371,7 +372,26 @@ def test_full_analysis_pipeline_without_optimizer_execution(tmp_path):
         assert len(experiment["trials"]) == 3
 
     # ---------------------------------------------------------
-    # 5. Aggregate campaign results
+    # 5. Analyze convergence from the loaded campaign
+    # ---------------------------------------------------------
+
+    convergence = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert convergence["campaign_id"] == CAMPAIGN_ID
+    assert convergence["summary"]["group_count"] == 15
+    assert convergence["summary"]["included_trial_count"] == 45
+    assert convergence["summary"]["excluded_record_count"] == 0
+
+    assert len(convergence["records"]) == 15
+
+    for record in convergence["records"]:
+        assert record["trial_count"] == 3
+        assert record["common_max_fe"] == 3
+        assert [point["fe"] for point in record["summary"]] == [1, 2, 3]
+        assert all(point["trial_count"] == 3 for point in record["summary"])
+
+    # ---------------------------------------------------------
+    # 6. Aggregate campaign results
     # ---------------------------------------------------------
 
     aggregation = ResultAggregator.aggregate_campaign(
@@ -384,7 +404,7 @@ def test_full_analysis_pipeline_without_optimizer_execution(tmp_path):
     assert aggregation["summary"]["group_count"] == 15
 
     # ---------------------------------------------------------
-    # 6. Build algorithm comparison
+    # 7. Build algorithm comparison
     # ---------------------------------------------------------
 
     comparison = ComparisonBuilder.build(
@@ -400,7 +420,7 @@ def test_full_analysis_pipeline_without_optimizer_execution(tmp_path):
     assert len(comparison["complete_matrix"]) == 5
 
     # ---------------------------------------------------------
-    # 7. Prepare statistical input
+    # 8. Prepare statistical input
     # ---------------------------------------------------------
 
     prepared = StatisticalAnalyzer.prepare(
@@ -415,7 +435,7 @@ def test_full_analysis_pipeline_without_optimizer_execution(tmp_path):
         assert sorted(row) == [1.0, 2.0, 3.0]
 
     # ---------------------------------------------------------
-    # 8. Run the complete statistical suite
+    # 9. Run the complete statistical suite
     # ---------------------------------------------------------
 
     statistical_results = StatisticalAnalyzer.analyze(
@@ -439,11 +459,12 @@ def test_full_analysis_pipeline_without_optimizer_execution(tmp_path):
     )
 
     # ---------------------------------------------------------
-    # 9. Verify JSON serialization
+    # 10. Verify JSON serialization
     # ---------------------------------------------------------
 
     outputs = {
         "campaign": campaign,
+        "convergence": convergence,
         "aggregation": aggregation,
         "comparison": comparison,
         "prepared": prepared,
@@ -460,7 +481,7 @@ def test_full_analysis_pipeline_without_optimizer_execution(tmp_path):
         assert isinstance(serialized, str), name
 
     # ---------------------------------------------------------
-    # 10. Verify analysis did not modify persisted results
+    # 11. Verify analysis did not modify persisted results
     # ---------------------------------------------------------
 
     final_snapshot = snapshot_files(root_dir)
