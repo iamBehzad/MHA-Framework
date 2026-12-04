@@ -135,6 +135,67 @@ def test_validates_output_formats(tmp_path, formats):
         )
 
 
+def test_log_scale_renders_positive_fitness_values(tmp_path):
+    result = ConvergencePlotter.plot_campaign(
+        make_convergence([
+            make_record("ARDE", [100.0, 10.0, 1.0]),
+            make_record("DE", [80.0, 20.0, 2.0]),
+        ]),
+        tmp_path,
+        formats=("svg",),
+        y_scale="log",
+    )
+
+    assert result["summary"]["file_count"] == 1
+    assert result["y_scale"] == "log"
+    assert result["files"][0]["y_scale"] == "log"
+    assert "_log.svg" in result["files"][0]["path"]
+    assert Path(result["files"][0]["path"]).is_file()
+
+
+def test_log_scale_skips_group_with_non_positive_mean_fitness(tmp_path):
+    result = ConvergencePlotter.plot_campaign(
+        make_convergence([
+            make_record("ARDE", [10.0, 0.0, 1.0]),
+            make_record("DE", [12.0, 3.0, 2.0]),
+        ]),
+        tmp_path,
+        formats=("svg",),
+        y_scale="log",
+    )
+
+    assert result["files"] == []
+    assert result["summary"]["plot_group_count"] == 0
+    assert "strictly positive" in result["skipped_groups"][0]["reason"]
+
+
+def test_log_scale_omits_only_invalid_standard_deviation_band(tmp_path):
+    first = make_record("ARDE", [2.0, 3.0])
+    first["summary"][0]["standard_deviation"] = 2.5
+    result = ConvergencePlotter.plot_campaign(
+        make_convergence([
+            first,
+            make_record("DE", [3.0, 4.0]),
+        ]),
+        tmp_path,
+        formats=("svg",),
+        y_scale="log",
+    )
+
+    assert result["summary"]["file_count"] == 1
+    assert result["warnings"][0]["type"] == "standard_deviation_band_omitted"
+    assert Path(result["files"][0]["path"]).is_file()
+
+
+def test_rejects_unknown_y_scale(tmp_path):
+    with pytest.raises(ValueError, match="y_scale"):
+        ConvergencePlotter.plot_campaign(
+            make_convergence([]),
+            tmp_path,
+            y_scale="symlog",
+        )
+
+
 def test_rejects_invalid_plotting_options(tmp_path):
     with pytest.raises(TypeError):
         ConvergencePlotter.plot_campaign(
