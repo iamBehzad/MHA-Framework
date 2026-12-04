@@ -6,6 +6,7 @@ from importlib.metadata import version
 
 import numpy as np
 from mealpy import DE
+from mha.optimizers import ARDE
 
 from mha.algorithms import AlgorithmRegistry
 from mha.analysis import AnalysisEngine
@@ -347,3 +348,91 @@ def test_real_optimizer_to_full_analysis_pipeline(tmp_path):
     final_snapshot = snapshot_files(root_dir)
 
     assert final_snapshot == original_snapshot
+
+def test_arde_optimizer_to_full_analysis_pipeline(tmp_path):
+
+    root_dir = tmp_path / "results"
+    store = ResultStore(root_dir=root_dir)
+
+    registry = AlgorithmRegistry()
+    registry.register("ARDE", ARDE)
+
+    trial_runner = TrialRunner(
+        algorithm_registry=registry,
+        problem_factory=sphere_problem_factory,
+    )
+
+    experiment_runner = ExperimentRunner(
+        trial_runner=trial_runner,
+        result_store=store,
+    )
+
+    metadata = make_metadata()
+
+    metadata["experiment"]["id"] = "e2e_arde_sphere_5d"
+    metadata["experiment"]["name"] = "ARDE on Sphere 5D"
+
+    metadata["algorithm"] = {
+        "name": "ARDE",
+        "module": ARDE.__module__,
+        "class": ARDE.__name__,
+        "package": {
+            "name": "mealpy",
+            "version": version("mealpy"),
+        },
+        "parameters": {
+            "epoch": EPOCH,
+            "pop_size": POP_SIZE,
+            "memory_size": 5,
+            "archive_rate": 0.1,
+            "epsilon": 0.1,
+        },
+        "source": None,
+    }
+
+    result = experiment_runner.run(
+        metadata,
+        sphere_objective,
+    )
+
+    assert result.status == "completed"
+    assert result.execution_summary["successful_trials"] == 3
+
+    saved_trials = store.load_trials(
+        CAMPAIGN_ID,
+        "e2e_arde_sphere_5d",
+    )
+
+    assert len(saved_trials) == 3
+
+    validator = ResultValidator()
+
+    for trial in saved_trials:
+        assert trial["execution"]["status"] == "success"
+        assert validator.validate_trial(trial)
+
+        assert trial["optimization"]["best_fitness"] is not None
+        assert trial["optimization"]["best_solution"] is not None
+
+        assert len(trial["optimization"]["best_solution"]) == DIMENSION
+
+        actual_fe = trial["budget"]["actual_fe"]
+
+        assert actual_fe >= MAX_FE
+        assert actual_fe == len(trial["convergence"])
+
+    campaign = AnalysisEngine(store=store).load_campaign(CAMPAIGN_ID)
+
+    assert campaign["summary"]["loaded_trials"] == 3
+    assert campaign["experiments"][0]["audit"]["is_complete"] is True
+    assert campaign["experiments"][0]["load_errors"] == []
+
+    aggregation = ResultAggregator.aggregate_campaign(campaign)
+
+    assert aggregation["summary"]["successful_trials"] == 3
+
+    convergence = ConvergenceAnalyzer.analyze_campaign(campaign)
+
+    assert convergence["summary"]["included_trial_count"] == 3
+    assert convergence["summary"]["excluded_record_count"] == 0
+    
