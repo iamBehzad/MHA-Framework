@@ -1679,7 +1679,7 @@ class PairwiseStatisticalComparisonPlotter:
         axis.tick_params(axis="both", labelsize=10, pad=10)
         axis.set_title(
             "Descriptive Pairwise Algorithm Comparison",
-            fontsize=14, fontweight="semibold", pad=28,
+            fontsize=14, fontweight="bold", pad=28,
         )
         figure.legend(
             handles=[
@@ -2059,7 +2059,7 @@ class PairwiseStatisticalComparisonPlotter:
         axis.set_title(
             "Inferential Pairwise Algorithm Comparison",
             fontsize=14,
-            fontweight="semibold",
+            fontweight="bold",
             pad=28,
         )
         figure.legend(
