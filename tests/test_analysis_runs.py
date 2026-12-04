@@ -96,6 +96,7 @@ def test_analysis_run_persists_manifest_and_convergence_json(
     result = runner.run_campaign(
         "campaign_test",
         run_id="run_001",
+        include_average_rank=False,
     )
 
     assert engine.calls == ["campaign_test"]
@@ -149,6 +150,7 @@ def test_analysis_run_passes_log_scale_to_plotter_and_manifest(tmp_path, monkeyp
         run_id="run_log",
         y_scale="log",
         show_std=False,
+        include_average_rank=False,
     )
 
     assert captured["y_scale"] == "log"
