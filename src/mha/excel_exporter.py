@@ -268,7 +268,7 @@ class ExcelExporter:
         for comparison_id, item in (nemenyi.get("comparisons") or {}).items():
             nemenyi_rows.append([
                 comparison_id, item.get("algorithm_a"), item.get("algorithm_b"),
-                item.get("rank_difference"), item.get("p_value"),
+                item.get("average_rank_difference"), item.get("p_value"),
                 item.get("significant"), item.get("status"),
             ])
         output["Nemenyi"] = (
