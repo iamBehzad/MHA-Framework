@@ -167,7 +167,11 @@ class AnalysisRunRunner:
                 "runtime_comparison": {
                     "statistic": "median",
                     "interval": "interquartile_range",
-                    "problems_per_page": RuntimeComparisonPlotter.DEFAULT_PROBLEMS_PER_PAGE,
+                    "layout": "standalone_and_aggregate",
+                    "per_benchmark": True,
+                    "grouped_benchmarks": True,
+                    "overall_mean": "equal_weight_mean_of_problem_means",
+                    "per_algorithm": True,
                 },
             },
             "artifacts": {},
@@ -264,7 +268,7 @@ class AnalysisRunRunner:
                     runtime_data_path, run_dir
                 )
 
-                runtime_plot = RuntimeComparisonPlotter.plot(
+                runtime_plot = RuntimeComparisonPlotter.plot_suite(
                     runtime_data,
                     run_dir / "plots" / "runtime_comparison" / "overview",
                     formats=output_formats,
